@@ -21,8 +21,6 @@ authors = ["PumpkinSlop"]
 jos-core = { path = "crates/jos-core" }
 jos-resource = { path = "crates/jos-resource" }
 jos-storage = { path = "crates/jos-storage" }
-jos-network = { path = "crates/jos-network" }
-jos-query = { path = "crates/jos-query" }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8.23"
 thiserror = "2"
@@ -33,3 +31,4 @@ type_complexity = "allow"
 comparison_chain = "allow"
 ptr_arg = "allow"
 double_must_use = "allow"
+cloned_ref_to_slice_refs = "allow"

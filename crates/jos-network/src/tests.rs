@@ -99,7 +99,7 @@ fn network_remove_last_container_removes_network() {
     let builder = NetworkBuilderImpl::standard();
     let a = controller_container();
     let mut conns = TestConnectionProvider::new();
-    conns.with(&[a.clone()]);
+    conns.with(std::slice::from_ref(&a));
     builder.initialize(&a, &conns);
     assert!(a.borrow().node.network().is_some());
     builder.remove(&a, &conns);
@@ -161,7 +161,7 @@ fn importer_into_disk_drive() {
     drive.set_active(true);
     let drive_c = SimpleContainer::new(Rc::new(drive));
     let mut conns = TestConnectionProvider::new();
-    conns.with(&[drive_c.clone()]);
+    conns.with(std::slice::from_ref(&drive_c));
     builder.initialize(&drive_c, &conns);
     let net = drive_c.borrow().node.network().unwrap();
 
@@ -189,7 +189,7 @@ fn exporter_moves_out_of_network() {
     drive.set_active(true);
     let drive_c = SimpleContainer::new(Rc::new(drive));
     let mut conns = TestConnectionProvider::new();
-    conns.with(&[drive_c.clone()]);
+    conns.with(std::slice::from_ref(&drive_c));
     builder.initialize(&drive_c, &conns);
     let net = drive_c.borrow().node.network().unwrap();
 
@@ -241,7 +241,7 @@ fn controller_energy_feeds_network_extract() {
     controller.set_active(true);
     let c = SimpleContainer::new(Rc::new(controller));
     let mut conns = TestConnectionProvider::new();
-    conns.with(&[c.clone()]);
+    conns.with(std::slice::from_ref(&c));
     builder.initialize(&c, &conns);
     let net = c.borrow().node.network().unwrap();
     let extracted = net.with_component(|e: &EnergyNetworkComponentImpl| {
