@@ -1,2 +1,98 @@
-# jack-o-storage
-Jack O'Storage: a Refined Storage 2-inspired storage network for PumpkinMC (MIT, port of refinedmods/refinedstorage2 logic)
+# Jack O'Storage
+
+PumpkinMC storage network. Logic port of [Refined Storage 2](https://github.com/refinedmods/refinedstorage2) (MIT). Product name is **Jack O'Storage**; do not use "Refined Storage" as this project's brand.
+
+M0 is Minecraft-independent: a Cargo workspace of Rust crates translated from RS2 modules that never import `net.minecraft`. The PumpkinMC plugin crate is a stub.
+
+## Architecture
+
+```
+config/energy.toml          PF capacities + per-tick costs (RS2 FE 1:1)
+        │
+        ▼
+ jos-core        Action, validations, TypeId component map, PumpkinFlux, EnergyConfig
+        │
+        ▼
+ jos-resource    generic Resource + amounts, lists, filters, grid view repository
+        │
+        ▼
+ jos-storage     disks, priorities, composite storage, tracked changes, root storage
+        │
+        ▼
+ jos-network     graph merge/split, energy, controller, disk drive, importer, exporter, grid
+ jos-query       grid search lexer + Pratt parser
+ jos-pumpkin     plugin stub (not implemented)
+```
+
+Energy unit is **Pumpkin Flux (PF)**. RS2 Forge Energy values map 1:1. Controller buffer default is **1000 PF**. Every capacity and per-tick cost loads from `config/energy.toml` (serde); missing keys fall back to RS2 defaults.
+
+Resource identity is generic (`Clone + Eq + Hash`) so fluids can land later without changing storage/network APIs. M0 disks are item-only (1k / 4k / 16k / 64k).
+
+## Module mapping (RS2 Java → Rust)
+
+| RS2 module / package | Rust crate / module | M0 |
+| --- | --- | --- |
+| `refinedstorage-core-api` `api.core.Action` | `jos-core::Action` | ported |
+| `refinedstorage-core-api` `api.core.CoreValidations` | `jos-core::CoreValidations` | ported |
+| `refinedstorage-core-api` `api.core.component` | `jos-core::component` (`TypeId` keys) | ported |
+| RS2 `DefaultEnergyUsage` / FE `EnergyStorage` | `jos-core::{PumpkinFlux, EnergyConfig}` + `jos-network::energy` | ported (PF) |
+| `refinedstorage-resource-api` `api.resource` | `jos-resource` (`Resource`, `ResourceAmount`) | ported |
+| `refinedstorage-resource-api` `api.resource.filter` | `jos-resource::filter` | ported |
+| `refinedstorage-resource-api` `api.resource.list` | `jos-resource::list` | ported |
+| `refinedstorage-resource-api` `api.resource.repository` | `jos-resource::repository` | ported |
+| `refinedstorage-storage-api` `api.storage` | `jos-storage::storage` | ported |
+| `refinedstorage-storage-api` `api.storage.limited` | `jos-storage::limited` | ported |
+| `refinedstorage-storage-api` `api.storage.composite` | `jos-storage::composite` | ported |
+| `refinedstorage-storage-api` `api.storage.tracked` | `jos-storage::tracked` | ported |
+| `refinedstorage-storage-api` `api.storage.root` | `jos-storage::root` | ported |
+| `refinedstorage-storage-api` `api.storage.external` | `jos-storage::external` | ported (no world IO) |
+| `ItemStorageVariant` 1k/4k/16k/64k | `jos-storage::disk` | ported (capacities from config) |
+| `ItemStorageVariant.CREATIVE` | — | deferred |
+| `refinedstorage-network-api` `api.network` | `jos-network::graph` | ported |
+| `refinedstorage-network-api` `api.network.energy` | `jos-network::energy` | ported |
+| `refinedstorage-network` `NetworkBuilderImpl` | `jos-network::NetworkBuilderImpl` | ported |
+| `ControllerNetworkNode` | `jos-network::ControllerNetworkNode` | ported |
+| `DiskDriveNetworkNode` | `jos-network::DiskDriveNetworkNode` | ported |
+| `ImporterNetworkNode` / `ExporterNetworkNode` | `jos-network::node` + `transfer` | ported |
+| grid watcher snapshot + delta | `jos-network::grid` | ported |
+| `refinedstorage-query-parser` | `jos-query` | ported |
+| autocrafting (`pattern`, `task`, autocrafter) | — | deferred |
+| wireless / portable grid | config keys only | deferred |
+| fluids | generic `Resource` only | deferred |
+| security, relay, detector, interface | config keys only | deferred |
+| `refinedstorage-network-test` JUnit extension | — | not ported (Rust `#[test]` instead) |
+| Minecraft / Forge / Fabric modules | `jos-pumpkin` stub | deferred |
+
+## Ported vs deferred
+
+**Ported**
+
+- Workspace + CI (`fmt`, `clippy -D warnings`, `test` on stable)
+- Core validations, component map, PF energy + TOML config
+- Resource lists, filters, view repository
+- Storage insert/extract, limited disks, composite + priorities, tracked resources, root storage, transfer helper
+- Network graph initialize / merge / split / remove
+- Controller (default 1000 PF buffer), disk drive (8-slot tests), importer, exporter, grid watcher snapshot+delta
+- Query lexer, parser, syntax highlighter
+
+**Deferred**
+
+- Autocrafting, wireless transmitters/grids, fluids as a first-class type
+- Security network, relays, detectors, interfaces, constructors/destructors
+- Creative disks, disk interface, storage monitor, pattern/crafting grids
+- PumpkinMC plugin (`jos-pumpkin` is an empty stub)
+- RS2 `network-test` JUnit fixtures (`@NetworkTest`, `@AddNetworkNode`)
+
+## Build
+
+```bash
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+```
+
+Requires Rust 1.83+ (CI uses stable). M0 unit tests: **123** (`jos-core` 18, `jos-resource` 37, `jos-storage` 18, `jos-network` 11, `jos-query` 39).
+
+## License
+
+MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Logic derived from Refined Storage 2, Copyright (c) 2020–2026 Refined Mods.

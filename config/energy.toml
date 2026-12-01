@@ -1,0 +1,71 @@
+# Jack O'Storage energy and capacity defaults.
+# Unit: Pumpkin Flux (PF). RS2 Forge Energy (FE) values map 1:1.
+
+[controller]
+# Default controller energy buffer, in PF.
+capacity = 1000
+
+[usage]
+# Per-tick idle costs, in PF. Values match RS2 DefaultEnergyUsage.
+cable = 0
+importer = 2
+exporter = 2
+interface = 4
+external_storage = 6
+detector = 2
+grid = 10
+pattern_grid = 14
+crafting_grid = 14
+disk_drive = 10
+disk_drive_per_disk = 4
+disk_interface = 6
+disk_interface_per_disk = 4
+constructor = 3
+destructor = 3
+storage_monitor = 4
+network_receiver = 8
+network_transmitter = 32
+security_manager = 16
+relay_input_network = 8
+relay_output_network = 8
+autocrafter = 4
+autocrafter_per_pattern = 2
+autocrafter_manager = 16
+autocrafting_monitor = 16
+one_k_storage_block = 2
+four_k_storage_block = 4
+sixteen_k_storage_block = 6
+sixty_four_k_storage_block = 8
+creative_storage_block = 16
+speed_upgrade = 4
+stack_upgrade = 16
+fortune_1_upgrade = 10
+fortune_2_upgrade = 12
+fortune_3_upgrade = 14
+silk_touch_upgrade = 16
+regulator_upgrade = 16
+range_upgrade = 8
+creative_range_upgrade = 0
+autocrafting_upgrade = 8
+security_card = 2
+fallback_security_card = 4
+wireless_transmitter = 16
+
+[disk]
+# Item storage disk capacities in resource units (not PF).
+one_k = 1024
+four_k = 4096
+sixteen_k = 16384
+sixty_four_k = 65536
+
+[wireless]
+grid_capacity = 1000
+grid_open = 5
+grid_insert = 5
+grid_extract = 5
+transmitter_base_range = 16
+portable_grid_capacity = 1000
+portable_grid_open = 5
+portable_grid_insert = 5
+portable_grid_extract = 5
+range_upgrade_range = 8

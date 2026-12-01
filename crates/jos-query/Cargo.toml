@@ -1,0 +1,12 @@
+[package]
+name = "jos-query"
+description = "Grid search query parser (port of RS2 refinedstorage-query-parser)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true

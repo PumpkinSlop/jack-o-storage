@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/jos-core",
+    "crates/jos-resource",
+    "crates/jos-storage",
+    "crates/jos-network",
+    "crates/jos-query",
+    "crates/jos-pumpkin",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.83"
+repository = "https://github.com/PumpkinSlop/jack-o-storage"
+authors = ["PumpkinSlop"]
+
+[workspace.dependencies]
+jos-core = { path = "crates/jos-core" }
+jos-resource = { path = "crates/jos-resource" }
+jos-storage = { path = "crates/jos-storage" }
+jos-network = { path = "crates/jos-network" }
+jos-query = { path = "crates/jos-query" }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8.23"
+thiserror = "2"
+indexmap = { version = "=2.7.1" }
+
+[workspace.lints.clippy]
+type_complexity = "allow"
+comparison_chain = "allow"
+ptr_arg = "allow"
+double_must_use = "allow"
