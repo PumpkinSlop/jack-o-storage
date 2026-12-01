@@ -1,0 +1,16 @@
+[package]
+name = "jos-storage"
+description = "Storage, disks, composite sources, and tracked changes (port of RS2 refinedstorage-storage-api)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+jos-core.workspace = true
+jos-resource.workspace = true

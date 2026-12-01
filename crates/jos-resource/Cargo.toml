@@ -1,0 +1,16 @@
+[package]
+name = "jos-resource"
+description = "Generic resource model for Jack O'Storage (port of RS2 refinedstorage-resource-api)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+jos-core.workspace = true
+indexmap.workspace = true

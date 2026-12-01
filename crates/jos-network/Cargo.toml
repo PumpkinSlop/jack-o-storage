@@ -1,0 +1,18 @@
+[package]
+name = "jos-network"
+description = "Storage network graph and nodes (port of RS2 refinedstorage-network-api / -network)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+jos-core.workspace = true
+jos-resource.workspace = true
+jos-storage.workspace = true
+indexmap.workspace = true

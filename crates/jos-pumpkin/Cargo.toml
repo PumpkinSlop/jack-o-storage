@@ -1,0 +1,15 @@
+[package]
+name = "jos-pumpkin"
+description = "PumpkinMC plugin stub for Jack O'Storage (not implemented in M0)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Game plugin wiring is deferred. Do not add PumpkinMC deps in M0.
