@@ -161,6 +161,7 @@ dependencies = [
  "pumpkin-plugin-api-v0_2",
  "serde",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]

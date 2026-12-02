@@ -22,4 +22,5 @@ jos-resource.workspace = true
 jos-storage.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tracing = "0.1"
 pumpkin-plugin-api = { package = "pumpkin-plugin-api-v0_2", git = "https://github.com/PumpkinSlop/Pumpkin", rev = "b3e32320f3e371720f474fc99ed613aa0ecb9a10" }

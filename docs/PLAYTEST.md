@@ -21,9 +21,26 @@ Plugin: `artifacts/jos_pumpkin.wasm` (sha256 in `artifacts/jos_pumpkin.wasm.sha2
 8. Stand on the controller: `/pf get` — stored PF, capacity 1000.
 9. Right-click **crafting grid**. Shift-clicking the result slot crafts oak logs from the network into planks when a log is stored.
 
+## Join (textures)
+
+On join, server sends the plugin resource pack (`CAddResourcePack`, not forced, prompt "Jack O'Storage textures"). Accept it.
+
+Server log should show, in order:
+
+1. `jos resource pack built` with `url` and `sha1` (GET `/` on the pack HTTP is 404; the zip is `{url}`).
+2. `jos configure hold` then `jos configure Registry sent` with block/item counts.
+3. `jos configure complete`.
+4. Companion: `jos Hello received`, `jos set-sees-plugin-block-ids(true)`, `jos Welcome sent`.
+5. `jos sending resource pack` (`reason=join`, and again `reason=hello` for companion).
+6. `jos resource pack status` after the client accepts/declines.
+
+`/jos kit` items should use the pack's `assets/jos/items/*.json` + colored 16x16 textures (not purple/black). Vanilla clients get the same pack via item_model; companion dummy `jos:*` items use the same files.
+
+Opening/closing a JOS GUI must not kill the plugin store. After close, `/jos kit` still works.
+
 ## Companion
 
 Config-phase: server `hold`s, sends `S2C Registry` (id 5) on `pumpkinslop:s2c`, then `complete`.
-Play: client `Hello`, server `Welcome` + `set-sees-plugin-block-ids(true)` + resource pack URL/SHA-1.
+Play: client `Hello`, server `Welcome` + `set-sees-plugin-block-ids(true)`. Pack is also sent on `PlayerJoin` so vanilla gets textures without Hello.
 
-Vanilla clients ignore the custom payload and keep note_block / chorus_plant + chest GUIs.
+Vanilla clients without the companion still get the pack. Placed blocks stay note_block / chorus_plant unless the companion remaps state ids.
