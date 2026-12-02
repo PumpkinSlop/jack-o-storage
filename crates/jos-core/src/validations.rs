@@ -79,6 +79,18 @@ impl CoreValidations {
         }
     }
 
+    /// `Ok(value)` when `value > 0`; otherwise an illegal-argument error.
+    ///
+    /// Plugin code should use this instead of [`Self::validate_larger_than_zero`]
+    /// so a bad click cannot unwind the wasm store.
+    pub fn try_larger_than_zero(value: i64, message: &str) -> Result<i64, CoreValidationError> {
+        if value <= 0 {
+            Err(CoreValidationError::IllegalArgument(message.to_string()))
+        } else {
+            Ok(value)
+        }
+    }
+
     /// Panic unless `collection` is empty.
     pub fn validate_empty<T>(collection: &[T], message: &str) {
         if !collection.is_empty() {
@@ -221,6 +233,10 @@ mod tests {
 
         CoreValidations::validate_larger_than_zero(1, "bla");
         CoreValidations::validate_larger_than_zero(2, "bla");
+
+        assert!(CoreValidations::try_larger_than_zero(0, "bla").is_err());
+        assert!(CoreValidations::try_larger_than_zero(-1, "bla").is_err());
+        assert_eq!(CoreValidations::try_larger_than_zero(1, "bla").unwrap(), 1);
     }
 
     #[test]

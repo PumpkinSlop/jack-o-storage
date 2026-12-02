@@ -5,14 +5,15 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
+use jos_core::CoreValidations;
 use jos_core::{Action, EnergyConfig, PumpkinFlux};
 use jos_network::{
     ConnectionProvider, Connections, ContainerHandle, NetworkBuilder, NetworkBuilderImpl,
     NetworkHandle, NetworkNode, SimpleContainer, StorageNetworkComponentImpl,
 };
 use jos_storage::{
-    CompositeStorageImpl, EmptyActor, ItemStorageDisk, ItemStorageVariant, Storage, StorageHandle,
-    handle,
+    CompositeStorage, CompositeStorageImpl, EmptyActor, ItemStorageDisk, ItemStorageVariant,
+    Storage, StorageHandle,
 };
 use pumpkin_plugin_api::block_registry::{self, FallbackKind, PluginBlockState};
 use pumpkin_plugin_api::commands::CommandHandler;
@@ -37,10 +38,10 @@ use pumpkin_plugin_api::permissions;
 use pumpkin_plugin_api::player::Player;
 use pumpkin_plugin_api::plugin_block_entity;
 use pumpkin_plugin_api::resource_pack;
-use pumpkin_plugin_api::world::{BlockFlags, BlockPos, World};
+use pumpkin_plugin_api::world::{BlockDirection, BlockFlags, BlockPos, World};
 use pumpkin_plugin_api::{
-    Context, ItemStack, Plugin, PluginMetadata, Result, Screen, Server, TextComponent,
-    block_entity::BlockEntityType, common::ClickType, events_wit::InteractAction,
+    Context, ItemStack, PersistentDataHolder, Plugin, PluginMetadata, Result, Screen, Server,
+    TextComponent, block_entity::BlockEntityType, common::ClickType, events_wit::InteractAction,
 };
 
 use crate::content::{self, BlockDef, Fallback};
@@ -78,6 +79,7 @@ impl PluginState {
                 items: Vec::new(),
                 pack_sha1: String::new(),
                 pack_url: String::new(),
+                translations: Vec::new(),
             },
             machines: HashMap::new(),
             sessions: HashMap::new(),
@@ -152,6 +154,7 @@ struct SessionKey {
 struct Session {
     pos: PosKey,
     kind: SessionKind,
+    inv: Inventory,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -165,6 +168,7 @@ struct Machine {
     path: &'static str,
     state_id: u16,
     container: ContainerHandle,
+    composite: Option<CompositeStorageImpl<String>>,
     storage: Option<StorageHandle<String>>,
     disks: Vec<Option<DiskSlot>>,
     usage: PumpkinFlux,
@@ -312,7 +316,7 @@ impl Plugin for JosPlugin {
         context.register_event_handler::<BlockPlaceEvent, _>(OnPlace, EventPriority::High, true);
         context.register_event_handler::<PlayerInteractEvent, _>(
             OnInteract,
-            EventPriority::High,
+            EventPriority::Highest,
             true,
         );
         context.register_event_handler::<BlockBreakEvent, _>(OnBreak, EventPriority::High, true);
@@ -399,6 +403,10 @@ fn register_content() -> Result<()> {
             });
             st.items.insert(b.name.to_string(), item);
         }
+        st.registry.translations = vec![protocol::RegistryLocale {
+            locale: "en_us".into(),
+            entries: content::translation_entries_en_us(),
+        }];
         Ok(())
     })
 }
@@ -455,6 +463,162 @@ async fn offer_pack(player: &Player, reason: &str) {
         prompt_message: Some(TextComponent::text("Jack O'Storage textures")),
     })
     .await;
+}
+
+/// Amount that is safe to pass into RS2 storage insert/extract (`> 0`).
+#[must_use]
+fn transfer_amount(amount: i64) -> Option<i64> {
+    CoreValidations::try_larger_than_zero(amount, "Amount must be larger than 0").ok()
+}
+
+fn offset_face(pos: BlockPos, face: BlockDirection) -> BlockPos {
+    match face {
+        BlockDirection::Down => BlockPos {
+            y: pos.y - 1,
+            ..pos
+        },
+        BlockDirection::Up => BlockPos {
+            y: pos.y + 1,
+            ..pos
+        },
+        BlockDirection::North => BlockPos {
+            z: pos.z - 1,
+            ..pos
+        },
+        BlockDirection::South => BlockPos {
+            z: pos.z + 1,
+            ..pos
+        },
+        BlockDirection::West => BlockPos {
+            x: pos.x - 1,
+            ..pos
+        },
+        BlockDirection::East => BlockPos {
+            x: pos.x + 1,
+            ..pos
+        },
+    }
+}
+
+fn jos_label(name: &str) -> TextComponent {
+    translatable(
+        &content::item_translation_key(name),
+        content::display_name(name),
+    )
+}
+
+fn translatable(key: &str, fallback: &str) -> TextComponent {
+    let json = format!(r#"{{"translate":{key:?},"fallback":{fallback:?},"italic":false}}"#);
+    TextComponent::from_json(&json).unwrap_or_else(|_| TextComponent::text(fallback))
+}
+
+async fn jos_stack(name: &str, count: u8) -> ItemStack {
+    let count = count.max(1);
+    let stack = ItemStack::new(name, count);
+    let _ = stack
+        .set_typed_component(
+            DataComponent::ItemModel,
+            TypedComponent::StringValue(name.to_string()),
+        )
+        .await;
+    let _ = stack
+        .set_typed_component(
+            DataComponent::ItemName,
+            TypedComponent::StringValue(content::display_name(name).to_string()),
+        )
+        .await;
+    stack.set_custom_name(Some(jos_label(name))).await;
+    stack.set_string("jos", "id", name).await;
+    stack
+}
+
+async fn plugin_item_id(item: &ItemStack) -> String {
+    if let Some(id) = item.get_string("jos", "id").await {
+        if content::is_jos_id(&id) {
+            return id;
+        }
+    }
+    if let Some(TypedComponent::StringValue(model)) =
+        item.get_typed_component(DataComponent::ItemModel).await
+    {
+        if content::is_jos_id(&model) {
+            return model;
+        }
+    }
+    item.get_registry_key().await
+}
+
+async fn named_stack(name: &str, count: u8) -> ItemStack {
+    if content::is_jos_id(name) {
+        jos_stack(name, count).await
+    } else {
+        ItemStack::new(name, count)
+    }
+}
+
+fn disk_items_json(handle: &StorageHandle<String>) -> String {
+    let items: serde_json::Map<String, serde_json::Value> = handle
+        .borrow()
+        .get_all()
+        .into_iter()
+        .filter(|a| a.amount > 0)
+        .map(|a| (a.resource, serde_json::json!(a.amount)))
+        .collect();
+    serde_json::json!({ "items": items }).to_string()
+}
+
+fn insert_stored_items(handle: &StorageHandle<String>, items: &serde_json::Value) {
+    if let Some(map) = items.as_object() {
+        for (name, amt) in map {
+            if let Some(amt) = amt.as_i64() {
+                insert_stored_amount(handle, name, amt);
+            }
+        }
+        return;
+    }
+    let Some(arr) = items.as_array() else {
+        return;
+    };
+    for el in arr {
+        if let Some(pair) = el.as_array()
+            && pair.len() >= 2
+            && let (Some(name), Some(amt)) = (pair[0].as_str(), pair[1].as_i64())
+        {
+            insert_stored_amount(handle, name, amt);
+            continue;
+        }
+        if let (Some(name), Some(amt)) = (
+            el.get("item").and_then(|x| x.as_str()),
+            el.get("amount").and_then(|x| x.as_i64()),
+        ) {
+            insert_stored_amount(handle, name, amt);
+        }
+    }
+}
+
+fn insert_stored_amount(handle: &StorageHandle<String>, name: &str, amt: i64) {
+    let Some(amt) = transfer_amount(amt) else {
+        return;
+    };
+    handle
+        .borrow_mut()
+        .insert(&name.to_string(), amt, Action::Execute, &EmptyActor);
+}
+
+async fn disk_stack_from_slot(slot: &DiskSlot) -> ItemStack {
+    let json = disk_items_json(&slot.handle);
+    let stack = jos_stack(&slot.item_name, 1).await;
+    stack.set_string("jos", "disk", &json).await;
+    stack
+}
+
+async fn load_disk_contents(item: &ItemStack, handle: &StorageHandle<String>) {
+    if let Some(json) = item.get_string("jos", "disk").await
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&json)
+        && let Some(items) = v.get("items")
+    {
+        insert_stored_items(handle, items);
+    }
 }
 
 struct OnConfigure;
@@ -546,10 +710,14 @@ impl EventHandler<PlayerCustomPayloadEvent> for OnPayload {
         ev.player.set_sees_plugin_block_ids(true);
         tracing::info!("jos set-sees-plugin-block-ids(true)");
         let welcome = protocol::encode_welcome(&["jos"]);
+        let registry = STATE.with(|s| protocol::encode_registry(&s.borrow().registry));
         if let Some(java) = ev.player.as_java() {
             java.send_custom_payload(protocol::CHANNEL_S2C.to_string(), welcome)
                 .await;
             tracing::info!("jos Welcome sent");
+            java.send_custom_payload(protocol::CHANNEL_S2C.to_string(), registry)
+                .await;
+            tracing::info!("jos play Registry sent");
         }
         offer_pack(&ev.player, "hello").await;
     }
@@ -590,10 +758,23 @@ impl EventHandler<BlockPlaceEvent> for OnPlace {
             return;
         };
         let pos = ev.block_pos;
+        let key = PosKey::new(&ev.target_world, pos);
+        let already = STATE.with(|s| s.borrow().machines.contains_key(&key));
+        if already {
+            // Vanilla BlockItem would overwrite the plugin overlay with the fallback.
+            let _ = event.update(|e| e.cancelled = true);
+            return;
+        }
         place_machine(&ev.target_world, pos, def).await;
-        consume_one(&ev.player).await;
         prime_energy_from_place(&event, pos, def);
-        let _ = event.update(|e| e.cancelled = true);
+        tracing::info!(
+            path = def.path,
+            x = pos.x,
+            y = pos.y,
+            z = pos.z,
+            "jos placed"
+        );
+        // Do not cancel: reverting the vanilla fallback also clears the plugin overlay.
     }
 }
 
@@ -611,13 +792,52 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
         };
         let key = PosKey::new(&ev.target_world, pos);
         let path = STATE.with(|s| s.borrow().machines.get(&key).map(|m| m.path));
-        let Some(path) = path else {
+        if let Some(path) = path {
+            if matches!(path, "grid" | "crafting_grid" | "disk_drive") && !ev.player.is_sneaking() {
+                open_gui(&ev.player, key, path).await;
+                let _ = event.update(|e| e.cancelled = true);
+                return;
+            }
+        }
+        let Some(def) = held_block(&ev.player).await else {
+            if let Some(hand) = ev.player.get_inventory().get_main_hand() {
+                let id = plugin_item_id(&hand).await;
+                if content::is_jos_id(&id) {
+                    // Jos non-block (disk, silicon): do not let vanilla use the clone item.
+                    let _ = event.update(|e| e.cancelled = true);
+                }
+            }
             return;
         };
-        if matches!(path, "grid" | "crafting_grid" | "disk_drive") {
-            open_gui(&ev.player, key, path).await;
+        let dest = if let Some(hit) = ev.player.ray_trace_block(6.0, false) {
+            offset_face(hit.pos, hit.face)
+        } else {
+            pos
+        };
+        let dest_key = PosKey::new(&ev.target_world, dest);
+        if STATE.with(|s| s.borrow().machines.contains_key(&dest_key)) {
             let _ = event.update(|e| e.cancelled = true);
+            return;
         }
+        place_machine(&ev.target_world, dest, def).await;
+        consume_one(&ev.player).await;
+        let cap = STATE.with(|s| content::energy_capacity(def.path, &s.borrow().config));
+        if let Ok(ev) = event.get() {
+            let _ = energy::set_storage(ev.target_world, dest, cap.get(), cap.get(), cap.get());
+        }
+        if def.path == "controller"
+            && let Ok(ev) = event.get()
+        {
+            let _ = energy::insert(ev.target_world, dest, cap.get());
+        }
+        tracing::info!(
+            path = def.path,
+            x = dest.x,
+            y = dest.y,
+            z = dest.z,
+            "jos placed"
+        );
+        let _ = event.update(|e| e.cancelled = true);
     }
 }
 
@@ -627,7 +847,9 @@ impl EventHandler<BlockBreakEvent> for OnBreak {
         let Ok(ev) = event.get() else {
             return;
         };
-        let key = PosKey::new(&ev.target_world, ev.block_pos);
+        let pos = ev.block_pos;
+        let drop_items = ev.should_drop;
+        let key = PosKey::new(&ev.target_world, pos);
         let machine = STATE.with(|s| s.borrow_mut().machines.remove(&key));
         let Some(machine) = machine else {
             return;
@@ -639,8 +861,39 @@ impl EventHandler<BlockBreakEvent> for OnBreak {
             };
             st.builder.remove(&machine.container, &conns);
         });
-        drop_disks(&ev.target_world, ev.block_pos, &machine).await;
-        energy::remove(ev.target_world, ev.block_pos);
+        relink(&ev.target_world);
+        if drop_items {
+            let drop_pos = (
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            );
+            let block_id = format!("jos:{}", machine.path);
+            let _ = ev
+                .target_world
+                .drop_item_naturally(drop_pos, jos_stack(&block_id, 1).await)
+                .await;
+            drop_disks(&ev.target_world, pos, &machine).await;
+        }
+        ev.target_world
+            .set_block_state(
+                pos,
+                0,
+                BlockFlags::NOTIFY_NEIGHBORS
+                    | BlockFlags::NOTIFY_LISTENERS
+                    | BlockFlags::FORCE_STATE
+                    | BlockFlags::SKIP_DROPS,
+            )
+            .await;
+        energy::remove(ev.target_world, pos);
+        let _ = event.update(|e| e.should_drop = false);
+        tracing::info!(
+            path = machine.path,
+            x = pos.x,
+            y = pos.y,
+            z = pos.z,
+            "jos broke"
+        );
     }
 }
 
@@ -668,19 +921,26 @@ impl EventHandler<InventoryClickEvent> for OnClick {
             low: id.low,
             screen: ev.screen_id,
         };
-        let session = STATE.with(|s| {
-            s.borrow()
-                .sessions
-                .get(&key)
-                .map(|x| (x.pos.clone(), x.kind))
-        });
-        let Some((pos, kind)) = session else {
+        let session = STATE.with(|s| s.borrow_mut().sessions.remove(&key));
+        let Some(session) = session else {
             return;
         };
         // Inventory WIT only. Never open_gui/close_screen here: this handler is
         // High+blocking, and a nested screen close traps the store
         // (LegacySyncReentry) the same way OnClose used to.
-        handle_click(&ev.player, pos, kind, ev.slot, ev.click_type, ev.cursor).await;
+        handle_click(
+            &ev.player,
+            &session.inv,
+            session.pos.clone(),
+            session.kind,
+            ev.slot,
+            ev.click_type,
+            ev.cursor,
+        )
+        .await;
+        STATE.with(|s| {
+            s.borrow_mut().sessions.insert(key, session);
+        });
         let _ = event.update(|e| e.cancelled = true);
     }
 }
@@ -720,7 +980,7 @@ impl CommandHandler for KitCmd {
         };
         let inv = player.get_inventory();
         for name in content::kit_names() {
-            let _ = inv.give_item(ItemStack::new(name, 1), true).await;
+            let _ = inv.give_item(jos_stack(name, 1).await, true).await;
         }
         sender.send_message(TextComponent::text(
             "Jack O'Storage kit: controller, cable, disk drive, grid, crafting grid, IO, disks.",
@@ -736,16 +996,8 @@ async fn held_block(player: &Player) -> Option<&'static BlockDef> {
 }
 
 async fn item_to_block(item: &ItemStack) -> Option<&'static BlockDef> {
-    let key = item.get_registry_key().await;
-    if let Some(def) = content::block_by_name(&key) {
-        return Some(def);
-    }
-    if let Some(TypedComponent::StringValue(model)) =
-        item.get_typed_component(DataComponent::ItemModel).await
-    {
-        return content::block_by_name(&model);
-    }
-    None
+    let id = plugin_item_id(item).await;
+    content::block_by_name(&id)
 }
 
 async fn consume_one(player: &Player) {
@@ -771,12 +1023,12 @@ async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
         .set_block_state(
             pos,
             state_id,
-            BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS,
+            BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE,
         )
         .await;
     let _ = world.set_plugin_block_entity(pos, def.be_type);
     let usage = content::usage_for(def.path, &config);
-    let storage = storage_for(def.path, &config);
+    let (composite, storage) = storage_for(def.path, &config);
     let node = JosNode {
         network: RefCell::new(None),
         storage: storage.clone(),
@@ -787,6 +1039,7 @@ async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
         path: def.path,
         state_id,
         container,
+        composite,
         storage,
         disks: if def.path == "disk_drive" {
             vec![None; 8]
@@ -838,23 +1091,42 @@ fn relink(_world: &World) {
     });
 }
 
-fn storage_for(path: &str, config: &EnergyConfig) -> Option<StorageHandle<String>> {
+fn storage_for(
+    path: &str,
+    config: &EnergyConfig,
+) -> (
+    Option<CompositeStorageImpl<String>>,
+    Option<StorageHandle<String>>,
+) {
     match path {
         "disk_drive" => {
             let exposed = CompositeStorageImpl::new();
-            Some(handle(exposed))
+            let handle = exposed.handle();
+            (Some(exposed), Some(handle))
         }
-        "1k_storage_block" => Some(ItemStorageDisk::create(ItemStorageVariant::OneK, config)),
-        "4k_storage_block" => Some(ItemStorageDisk::create(ItemStorageVariant::FourK, config)),
-        "16k_storage_block" => Some(ItemStorageDisk::create(
-            ItemStorageVariant::SixteenK,
-            config,
-        )),
-        "64k_storage_block" => Some(ItemStorageDisk::create(
-            ItemStorageVariant::SixtyFourK,
-            config,
-        )),
-        _ => None,
+        "1k_storage_block" => (
+            None,
+            Some(ItemStorageDisk::create(ItemStorageVariant::OneK, config)),
+        ),
+        "4k_storage_block" => (
+            None,
+            Some(ItemStorageDisk::create(ItemStorageVariant::FourK, config)),
+        ),
+        "16k_storage_block" => (
+            None,
+            Some(ItemStorageDisk::create(
+                ItemStorageVariant::SixteenK,
+                config,
+            )),
+        ),
+        "64k_storage_block" => (
+            None,
+            Some(ItemStorageDisk::create(
+                ItemStorageVariant::SixtyFourK,
+                config,
+            )),
+        ),
+        _ => (None, None),
     }
 }
 
@@ -865,12 +1137,13 @@ fn persist_nbt(world: &World, pos: BlockPos, be_type: &str, machine: &Machine) {
         .map(|d| match d {
             None => serde_json::Value::Null,
             Some(s) => {
-                let items: Vec<(String, i64)> = s
+                let items: serde_json::Map<String, serde_json::Value> = s
                     .handle
                     .borrow()
                     .get_all()
                     .into_iter()
-                    .map(|a| (a.resource, a.amount))
+                    .filter(|a| a.amount > 0)
+                    .map(|a| (a.resource, serde_json::json!(a.amount)))
                     .collect();
                 serde_json::json!({
                     "variant": s.variant.name(),
@@ -894,9 +1167,17 @@ async fn maybe_restore(world: &World, pos: BlockPos, type_name: &str) {
     if exists {
         return;
     }
+    let logical = world.get_block_state_id(pos);
+    if logical == 0 {
+        return;
+    }
     let Some(def) = content::block_by_name(type_name) else {
         return;
     };
+    let expected = STATE.with(|s| s.borrow().blocks.get(def.name).map(|b| b.id));
+    if expected != Some(logical) {
+        return;
+    }
     let json = world
         .get_block_entity_nbt(pos)
         .and_then(|b| nbt::read_jos_data(&b));
@@ -938,21 +1219,8 @@ fn restore_disks(world: &World, pos: BlockPos, json: &str) {
                 continue;
             };
             let h = ItemStorageDisk::create::<String>(variant, &config);
-            if let Some(map) = d.get("items").and_then(|x| x.as_object()) {
-                for (name, amt) in map {
-                    if let Some(amt) = amt.as_i64() {
-                        h.borrow_mut()
-                            .insert(name, amt, Action::Execute, &EmptyActor);
-                    }
-                }
-            }
-            if let Some(comp) = &machine.storage {
-                if let Ok(mut c) = comp.try_borrow_mut() {
-                    // Composite add via DiskDrive path: insert into composite by cloning handle
-                    // as a source. StorageHandle is the disk itself; CompositeStorageImpl
-                    // lives behind the machine.storage handle. Downcast not available.
-                    let _ = &mut c;
-                }
+            if let Some(items) = d.get("items") {
+                insert_stored_items(&h, items);
             }
             let item_name = d
                 .get("item")
@@ -960,8 +1228,8 @@ fn restore_disks(world: &World, pos: BlockPos, json: &str) {
                 .unwrap_or("jos:1k_storage_disk")
                 .to_string();
             if i < machine.disks.len() {
-                if let Some(st_handle) = &machine.storage {
-                    add_disk_source(st_handle, h.clone());
+                if let Some(comp) = &mut machine.composite {
+                    comp.add_source(h.clone());
                 }
                 machine.disks[i] = Some(DiskSlot {
                     variant,
@@ -971,14 +1239,6 @@ fn restore_disks(world: &World, pos: BlockPos, json: &str) {
             }
         }
     });
-}
-
-fn add_disk_source(composite: &StorageHandle<String>, disk: StorageHandle<String>) {
-    // CompositeStorageImpl is behind the handle. Use insert/extract only if we
-    // stored CompositeStorageImpl in Machine.storage. We did handle(CompositeStorageImpl).
-    // Recover by cloning disk contents into composite is wrong. Keep disks as
-    // sources via a side map: Grid reads union of disk handles + storage.
-    let _ = (composite, disk);
 }
 
 async fn tick_machine(event: &EventRef<'_, PluginBlockEntityTickEvent>, key: &PosKey) {
@@ -1072,6 +1332,7 @@ async fn io_import(world: &World, key: &PosKey) {
                 item.set_count(remain as u8).await;
                 inv.set_item(slot, Some(item)).await;
             }
+            persist_world_disks(world);
             return;
         }
     }
@@ -1086,7 +1347,10 @@ async fn io_export(world: &World, key: &PosKey) {
         let Some(inv) = be.and_then(container_inv) else {
             continue;
         };
-        let stack = ItemStack::new(&name, amount.min(64) as u8);
+        let Some(n) = transfer_amount(amount.min(64)) else {
+            return;
+        };
+        let stack = named_stack(&name, n as u8).await;
         let face = ContainerFace::Up;
         if inv.is_sided() {
             let slots = inv.slots_for_face(face);
@@ -1109,9 +1373,10 @@ async fn io_export(world: &World, key: &PosKey) {
             Some(s) => i64::from(s.get_count().await),
             None => 0,
         };
-        let moved = amount.min(64) - left;
+        let moved = n - left;
         if moved > 0 {
             extract_from_network(key, &name, moved);
+            persist_world_disks(world);
             return;
         }
     }
@@ -1133,33 +1398,57 @@ fn container_inv(be: BlockEntityType) -> Option<Inventory> {
 }
 
 fn take_from_network_insert(key: &PosKey, name: &str, amount: i64) -> i64 {
-    STATE.with(|s| {
-        let st = s.borrow();
-        let Some(m) = st.machines.get(key) else {
-            return 0;
-        };
-        let Some(net) = m.container.borrow().node.network() else {
-            return 0;
-        };
-        net.with_component_mut(|stor: &mut StorageNetworkComponentImpl| {
-            stor.insert(&name.to_string(), amount, Action::Execute, &EmptyActor)
+    let Some(amount) = transfer_amount(amount) else {
+        return 0;
+    };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        STATE.with(|s| {
+            let st = s.borrow();
+            let Some(m) = st.machines.get(key) else {
+                return 0;
+            };
+            let Some(net) = m.container.borrow().node.network() else {
+                return 0;
+            };
+            net.with_component_mut(|stor: &mut StorageNetworkComponentImpl| {
+                stor.insert(&name.to_string(), amount, Action::Execute, &EmptyActor)
+            })
         })
-    })
+    }));
+    match result {
+        Ok(n) => n,
+        Err(_) => {
+            tracing::error!(amount, resource = name, "jos insert panicked; skipped");
+            0
+        }
+    }
 }
 
 fn extract_from_network(key: &PosKey, name: &str, amount: i64) -> i64 {
-    STATE.with(|s| {
-        let st = s.borrow();
-        let Some(m) = st.machines.get(key) else {
-            return 0;
-        };
-        let Some(net) = m.container.borrow().node.network() else {
-            return 0;
-        };
-        net.with_component_mut(|stor: &mut StorageNetworkComponentImpl| {
-            stor.extract(&name.to_string(), amount, Action::Execute, &EmptyActor)
+    let Some(amount) = transfer_amount(amount) else {
+        return 0;
+    };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        STATE.with(|s| {
+            let st = s.borrow();
+            let Some(m) = st.machines.get(key) else {
+                return 0;
+            };
+            let Some(net) = m.container.borrow().node.network() else {
+                return 0;
+            };
+            net.with_component_mut(|stor: &mut StorageNetworkComponentImpl| {
+                stor.extract(&name.to_string(), amount, Action::Execute, &EmptyActor)
+            })
         })
-    })
+    }));
+    match result {
+        Ok(n) => n,
+        Err(_) => {
+            tracing::error!(amount, resource = name, "jos extract panicked; skipped");
+            0
+        }
+    }
 }
 
 fn first_network_item(key: &PosKey) -> Option<(String, i64)> {
@@ -1182,15 +1471,22 @@ fn network_items(key: &PosKey) -> Vec<(String, i64)> {
         let Some(m) = st.machines.get(key) else {
             return Vec::new();
         };
-        let mut items = Vec::new();
         if let Some(net) = m.container.borrow().node.network() {
-            items = net.with_component(|stor: &StorageNetworkComponentImpl| {
+            return net.with_component(|stor: &StorageNetworkComponentImpl| {
                 stor.get_all()
                     .into_iter()
                     .map(|a| (a.resource, a.amount))
                     .collect()
             });
         }
+        if let Some(comp) = &m.composite {
+            return comp
+                .get_all()
+                .into_iter()
+                .map(|a| (a.resource, a.amount))
+                .collect();
+        }
+        let mut items = Vec::new();
         for d in m.disks.iter().flatten() {
             for a in d.handle.borrow().get_all() {
                 items.push((a.resource, a.amount));
@@ -1200,18 +1496,34 @@ fn network_items(key: &PosKey) -> Vec<(String, i64)> {
     })
 }
 
-async fn drop_disks(_world: &World, _pos: BlockPos, _machine: &Machine) {}
+async fn drop_disks(world: &World, pos: BlockPos, machine: &Machine) {
+    let drop_pos = (
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y) + 0.5,
+        f64::from(pos.z) + 0.5,
+    );
+    for d in machine.disks.iter().flatten() {
+        let stack = disk_stack_from_slot(d).await;
+        let _ = world.drop_item_naturally(drop_pos, stack).await;
+    }
+}
 
 async fn open_gui(player: &Player, pos: PosKey, path: &str) {
-    let (screen, title, kind) = match path {
+    let (screen, fallback, kind) = match path {
         "crafting_grid" => (Screen::Generic9x4, "Crafting Grid", SessionKind::Crafting),
         "disk_drive" => (Screen::Generic9x3, "Disk Drive", SessionKind::DiskDrive),
         _ => (Screen::Generic9x6, "Grid", SessionKind::Grid),
     };
-    let gui = Gui::new(screen, TextComponent::text(title));
-    gui.set_allow_grab_items(false).await;
-    gui.set_allow_put_items(false).await;
-    fill_gui(&gui, &pos, kind).await;
+    let gui = Gui::new(
+        screen,
+        translatable(&content::gui_translation_key(path), fallback),
+    );
+    // Clicks are cancelled and applied in OnClick. Allow put/grab so the host
+    // still delivers InventoryClickEvent with a cursor; we never close_screen.
+    gui.set_allow_grab_items(true).await;
+    gui.set_allow_put_items(true).await;
+    let inv = gui.get_inventory().await;
+    fill_gui(&inv, &pos, kind).await;
     let screen_id = player.open_gui(gui).await;
     let id = player.get_id();
     STATE.with(|s| {
@@ -1221,26 +1533,16 @@ async fn open_gui(player: &Player, pos: PosKey, path: &str) {
                 low: id.low,
                 screen: screen_id,
             },
-            Session { pos, kind },
+            Session { pos, kind, inv },
         );
     });
+    tracing::info!(path, screen_id, "jos gui open");
 }
 
-async fn fill_gui(gui: &Gui, pos: &PosKey, kind: SessionKind) {
-    gui.clear_items().await;
+async fn fill_gui(inv: &Inventory, pos: &PosKey, kind: SessionKind) {
+    inv.clear().await;
     match kind {
         SessionKind::DiskDrive => {
-            STATE.with(|s| {
-                let st = s.borrow();
-                if let Some(m) = st.machines.get(pos) {
-                    for (i, d) in m.disks.iter().enumerate() {
-                        if let Some(d) = d {
-                            // filled after await
-                            let _ = (i, d);
-                        }
-                    }
-                }
-            });
             let disks: Vec<Option<String>> = STATE.with(|s| {
                 s.borrow()
                     .machines
@@ -1255,36 +1557,40 @@ async fn fill_gui(gui: &Gui, pos: &PosKey, kind: SessionKind) {
             });
             for (i, d) in disks.into_iter().enumerate() {
                 if let Some(name) = d {
-                    gui.set_item(i as u32, ItemStack::new(&name, 1)).await;
+                    inv.set_item(i as u32, Some(jos_stack(&name, 1).await))
+                        .await;
                 }
             }
-            paint_network(gui, pos, 9, 18).await;
+            paint_network(inv, pos, 9, 18).await;
         }
         SessionKind::Crafting => {
-            paint_network(gui, pos, 10, 26).await;
+            paint_network(inv, pos, 10, 26).await;
         }
         SessionKind::Grid => {
-            paint_network(gui, pos, 0, 54).await;
+            paint_network(inv, pos, 0, 54).await;
         }
     }
 }
 
-async fn paint_network(gui: &Gui, pos: &PosKey, start: u32, count: u32) {
+async fn paint_network(inv: &Inventory, pos: &PosKey, start: u32, count: u32) {
     let items = network_items(pos);
     for (i, (name, amount)) in items.into_iter().take(count as usize).enumerate() {
-        let stack = ItemStack::new(&name, amount.min(64) as u8);
+        let n = amount.clamp(1, 64) as u8;
+        let stack = named_stack(&name, n).await;
+        let label = format!("{} x{amount}", content::display_name(&name));
         let _ = stack
             .set_typed_component(
                 DataComponent::CustomName,
-                TypedComponent::StringValue(format!("{name} x{amount}")),
+                TypedComponent::StringValue(label),
             )
             .await;
-        gui.set_item(start + i as u32, stack).await;
+        inv.set_item(start + i as u32, Some(stack)).await;
     }
 }
 
 async fn handle_click(
     player: &Player,
+    gui_inv: &Inventory,
     pos: PosKey,
     kind: SessionKind,
     slot: i16,
@@ -1293,14 +1599,10 @@ async fn handle_click(
 ) {
     let inv = player.get_inventory();
     if kind == SessionKind::DiskDrive && (0..8).contains(&slot) {
-        handle_disk_slot(player, &pos, slot as usize, cursor).await;
+        handle_disk_slot(player, gui_inv, &pos, slot as usize, cursor).await;
         return;
     }
     if kind == SessionKind::Crafting && (0..9).contains(&slot) {
-        // Crafting matrix: vanilla-like swap with cursor; result at slot 9.
-        if let Some(c) = cursor {
-            let _ = c;
-        }
         try_craft(player, &pos).await;
         return;
     }
@@ -1310,11 +1612,20 @@ async fn handle_click(
     }
     match click {
         ClickType::Left | ClickType::Right | ClickType::ShiftLeft | ClickType::ShiftRight => {
-            if let Some(item) = cursor {
-                let name = item.get_registry_key().await;
-                let count = i64::from(item.get_count().await);
-                let inserted = take_from_network_insert(&pos, &name, count);
-                let remain = count - inserted;
+            let cursor_count = match &cursor {
+                Some(item) => i64::from(item.get_count().await),
+                None => 0,
+            };
+            if let Some(amount) = transfer_amount(cursor_count) {
+                let Some(item) = cursor else {
+                    fill_gui(gui_inv, &pos, kind).await;
+                    inv.sync();
+                    return;
+                };
+                let name = plugin_item_id(&item).await;
+                let inserted = take_from_network_insert(&pos, &name, amount);
+                tracing::info!(resource = %name, amount, inserted, "jos grid insert");
+                let remain = amount - inserted;
                 if remain <= 0 {
                     inv.set_cursor_item(None).await;
                 } else {
@@ -1334,9 +1645,15 @@ async fn handle_click(
                     } else {
                         (*amount).min(64)
                     };
+                    let Some(take) = transfer_amount(take) else {
+                        fill_gui(gui_inv, &pos, kind).await;
+                        inv.sync();
+                        return;
+                    };
                     let got = extract_from_network(&pos, name, take);
+                    tracing::info!(resource = %name, take, got, "jos grid extract");
                     if got > 0 {
-                        inv.set_cursor_item(Some(ItemStack::new(name, got as u8)))
+                        inv.set_cursor_item(Some(named_stack(name, got as u8).await))
                             .await;
                     }
                 }
@@ -1344,10 +1661,18 @@ async fn handle_click(
         }
         _ => {}
     }
+    persist_world_disks(&player.get_world());
+    fill_gui(gui_inv, &pos, kind).await;
     inv.sync();
 }
 
-async fn handle_disk_slot(player: &Player, pos: &PosKey, slot: usize, cursor: Option<ItemStack>) {
+async fn handle_disk_slot(
+    player: &Player,
+    gui_inv: &Inventory,
+    pos: &PosKey,
+    slot: usize,
+    cursor: Option<ItemStack>,
+) {
     let inv = player.get_inventory();
     let existing = STATE.with(|s| {
         s.borrow()
@@ -1355,20 +1680,30 @@ async fn handle_disk_slot(player: &Player, pos: &PosKey, slot: usize, cursor: Op
             .get(pos)
             .and_then(|m| m.disks.get(slot).cloned())
             .flatten()
-            .map(|d| d.item_name)
     });
     if let Some(item) = cursor {
-        let name = item.get_registry_key().await;
-        let path = name.strip_prefix("jos:").unwrap_or(&name);
+        let name = plugin_item_id(&item).await;
+        let path = content::id_path(&name);
         let Some(variant) = content::disk_variant(path) else {
+            fill_gui(gui_inv, pos, SessionKind::DiskDrive).await;
+            inv.sync();
             return;
         };
         let config = STATE.with(|s| s.borrow().config.clone());
         let handle = ItemStorageDisk::create::<String>(variant, &config);
+        load_disk_contents(&item, &handle).await;
         STATE.with(|s| {
             let mut st = s.borrow_mut();
             if let Some(m) = st.machines.get_mut(pos) {
                 if slot < m.disks.len() {
+                    if let Some(old) = m.disks[slot].take()
+                        && let Some(comp) = &mut m.composite
+                    {
+                        comp.remove_source(&old.handle);
+                    }
+                    if let Some(comp) = &mut m.composite {
+                        comp.add_source(handle.clone());
+                    }
                     m.disks[slot] = Some(DiskSlot {
                         variant,
                         handle,
@@ -1378,8 +1713,10 @@ async fn handle_disk_slot(player: &Player, pos: &PosKey, slot: usize, cursor: Op
             }
         });
         persist_at(player, pos);
+        tracing::info!(slot, item = %name, "jos disk insert");
         if let Some(old) = existing {
-            inv.set_cursor_item(Some(ItemStack::new(&old, 1))).await;
+            inv.set_cursor_item(Some(disk_stack_from_slot(&old).await))
+                .await;
         } else {
             inv.set_cursor_item(None).await;
         }
@@ -1388,21 +1725,44 @@ async fn handle_disk_slot(player: &Player, pos: &PosKey, slot: usize, cursor: Op
             let mut st = s.borrow_mut();
             if let Some(m) = st.machines.get_mut(pos) {
                 if slot < m.disks.len() {
-                    m.disks[slot] = None;
+                    if let Some(removed) = m.disks[slot].take()
+                        && let Some(comp) = &mut m.composite
+                    {
+                        comp.remove_source(&removed.handle);
+                    }
                 }
             }
         });
         persist_at(player, pos);
-        inv.set_cursor_item(Some(ItemStack::new(&old, 1))).await;
+        tracing::info!(slot, item = %old.item_name, "jos disk remove");
+        inv.set_cursor_item(Some(disk_stack_from_slot(&old).await))
+            .await;
     }
+    fill_gui(gui_inv, pos, SessionKind::DiskDrive).await;
+    inv.sync();
 }
 
 fn persist_at(player: &Player, pos: &PosKey) {
-    let world = player.get_world();
+    persist_pos(&player.get_world(), pos);
+}
+
+fn persist_pos(world: &World, pos: &PosKey) {
     STATE.with(|s| {
         let st = s.borrow();
         if let Some(m) = st.machines.get(pos) {
-            persist_nbt(&world, pos.pos(), &format!("jos:{}", m.path), m);
+            persist_nbt(world, pos.pos(), &format!("jos:{}", m.path), m);
+        }
+    });
+}
+
+fn persist_world_disks(world: &World) {
+    let wid = world.get_id();
+    STATE.with(|s| {
+        let st = s.borrow();
+        for (k, m) in &st.machines {
+            if k.world == wid && m.disks.iter().any(Option::is_some) {
+                persist_nbt(world, k.pos(), &format!("jos:{}", m.path), m);
+            }
         }
     });
 }
@@ -1421,6 +1781,7 @@ async fn try_craft_take(player: &Player, pos: &PosKey) {
         let _ = inv
             .give_item(ItemStack::new("minecraft:oak_planks", 4), true)
             .await;
+        persist_world_disks(&player.get_world());
     }
 }
 
@@ -1435,5 +1796,36 @@ mod tests {
     fn plugin_metadata() {
         let p = JosPlugin::new();
         assert_eq!(p.metadata().name, "jos");
+    }
+
+    #[test]
+    fn transfer_amount_rejects_zero() {
+        assert_eq!(transfer_amount(0), None);
+        assert_eq!(transfer_amount(-1), None);
+        assert_eq!(transfer_amount(1), Some(1));
+    }
+
+    #[test]
+    fn disk_items_json_roundtrip() {
+        let h = ItemStorageDisk::create_default::<String>(ItemStorageVariant::OneK);
+        h.borrow_mut()
+            .insert(&"minecraft:dirt".into(), 12, Action::Execute, &EmptyActor);
+        let v: serde_json::Value = serde_json::from_str(&disk_items_json(&h)).unwrap();
+        let h2 = ItemStorageDisk::create_default::<String>(ItemStorageVariant::OneK);
+        insert_stored_items(&h2, v.get("items").unwrap());
+        assert_eq!(h2.borrow().get_stored(), 12);
+    }
+
+    #[test]
+    fn disk_items_legacy_array_still_loads() {
+        let h = ItemStorageDisk::create_default::<String>(ItemStorageVariant::OneK);
+        insert_stored_items(&h, &serde_json::json!([["minecraft:dirt", 3]]));
+        assert_eq!(h.borrow().get_stored(), 3);
+        insert_stored_items(&h, &serde_json::json!([]));
+        insert_stored_items(
+            &h,
+            &serde_json::json!([{"item": "minecraft:stone", "amount": 2}]),
+        );
+        assert_eq!(h.borrow().get_stored(), 5);
     }
 }

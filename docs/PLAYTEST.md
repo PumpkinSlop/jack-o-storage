@@ -30,11 +30,15 @@ Server log should show, in order:
 1. `jos resource pack built` with `url` and `sha1` (GET `/` on the pack HTTP is 404; the zip is `{url}`).
 2. `jos configure hold` then `jos configure Registry sent` with block/item counts.
 3. `jos configure complete`.
-4. Companion: `jos Hello received`, `jos set-sees-plugin-block-ids(true)`, `jos Welcome sent`.
+4. Companion: `jos Hello received`, `jos set-sees-plugin-block-ids(true)`, `jos Welcome sent`, `jos play Registry sent`.
 5. `jos sending resource pack` (`reason=join`, and again `reason=hello` for companion).
 6. `jos resource pack status` after the client accepts/declines.
 
-`/jos kit` items should use the pack's `assets/jos/items/*.json` + colored 16x16 textures (not purple/black). Vanilla clients get the same pack via item_model; companion dummy `jos:*` items use the same files.
+`/jos kit` items should use the pack's `assets/jos/items/*.json` + colored 16x16 textures (not purple/black). Names: companion resolves `item.jos.*` from Registry translations (Language mixin; JOIN must not drop the table). Vanilla sees `item_name` / JSON `fallback` (and pack lang if the pack is accepted).
+
+Disk drive GUI: insert logs `jos disk insert`; remove logs `jos disk remove`. Disk contents persist in BE NBT and ride on `jos:disk` item data. Grid insert/extract logs `jos grid insert` / `jos grid extract`. GUI open logs `jos gui open`. Empty-hand click on a listed stack must not panic the store.
+
+Place a controller: log `jos placed`. Break it: block stays gone, drops a named Controller plus any disks, log `jos broke`. After place, companion should show the jos texture immediately (not note_block until resync).
 
 Opening/closing a JOS GUI must not kill the plugin store. After close, `/jos kit` still works.
 
