@@ -1,0 +1,388 @@
+//! v0.1 Jack O'Storage blocks and items.
+
+use jos_core::EnergyConfig;
+use jos_core::PumpkinFlux;
+use jos_storage::ItemStorageVariant;
+
+/// Fallback the vanilla client sees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fallback {
+    /// `note_block` unused states.
+    FullBlock,
+    /// `chorus_plant` unused states (cables only).
+    Cable,
+}
+
+/// Placeable machine / cable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockDef {
+    /// Namespaced id, e.g. `jos:controller`.
+    pub name: &'static str,
+    /// Path after `jos:`.
+    pub path: &'static str,
+    /// Vanilla fallback kind.
+    pub fallback: Fallback,
+    /// Plugin block-entity type (`jos:controller`).
+    pub be_type: &'static str,
+    /// Tick this BE.
+    pub ticking: bool,
+    /// Vanilla item a companion-less client holds.
+    pub vanilla_item: &'static str,
+    /// RGB for generated 16×16 texture.
+    pub color: [u8; 3],
+}
+
+/// Registered item (not the block item when the block already covers it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemDef {
+    /// Namespaced id.
+    pub name: &'static str,
+    /// Path after `jos:`.
+    pub path: &'static str,
+    /// Vanilla clone.
+    pub vanilla_base: &'static str,
+    /// `minecraft:item_model`.
+    pub item_model: &'static str,
+    /// RGB for generated texture.
+    pub color: [u8; 3],
+    /// True for 1k–64k disks (stack 1, typed disk payload).
+    pub disk: bool,
+}
+
+const fn mac(name: &'static str, path: &'static str, color: [u8; 3], ticking: bool) -> BlockDef {
+    BlockDef {
+        name,
+        path,
+        fallback: Fallback::FullBlock,
+        be_type: name,
+        ticking,
+        vanilla_item: "minecraft:stone",
+        color,
+    }
+}
+
+const fn it(
+    name: &'static str,
+    path: &'static str,
+    vanilla_base: &'static str,
+    color: [u8; 3],
+    disk: bool,
+) -> ItemDef {
+    ItemDef {
+        name,
+        path,
+        vanilla_base,
+        item_model: name,
+        color,
+        disk,
+    }
+}
+
+/// All v0.1 placeable blocks. Order is the registry order (and companion dummy order).
+pub const BLOCKS: &[BlockDef] = &[
+    mac("jos:controller", "controller", [0xE0, 0x7A, 0x1F], true),
+    BlockDef {
+        name: "jos:cable",
+        path: "cable",
+        fallback: Fallback::Cable,
+        be_type: "jos:cable",
+        ticking: false,
+        vanilla_item: "minecraft:stick",
+        color: [0x6A, 0x6A, 0x72],
+    },
+    mac("jos:disk_drive", "disk_drive", [0x3A, 0x3A, 0x48], true),
+    mac("jos:grid", "grid", [0x2A, 0xA8, 0xC8], true),
+    mac(
+        "jos:crafting_grid",
+        "crafting_grid",
+        [0x4C, 0xC8, 0x9A],
+        true,
+    ),
+    mac("jos:importer", "importer", [0x4C, 0xAF, 0x50], true),
+    mac("jos:exporter", "exporter", [0xE5, 0x39, 0x35], true),
+    mac("jos:interface", "interface", [0x7E, 0x57, 0xC2], true),
+    mac(
+        "jos:external_storage",
+        "external_storage",
+        [0x5D, 0x40, 0x37],
+        true,
+    ),
+    mac("jos:detector", "detector", [0xFF, 0xC1, 0x07], true),
+    mac("jos:constructor", "constructor", [0x8B, 0xC3, 0x4A], true),
+    mac("jos:destructor", "destructor", [0x79, 0x55, 0x48], true),
+    mac(
+        "jos:storage_monitor",
+        "storage_monitor",
+        [0x03, 0xA9, 0xF4],
+        true,
+    ),
+    mac(
+        "jos:disk_interface",
+        "disk_interface",
+        [0x60, 0x7D, 0x8B],
+        true,
+    ),
+    mac(
+        "jos:1k_storage_block",
+        "1k_storage_block",
+        [0x90, 0xA4, 0xAE],
+        true,
+    ),
+    mac(
+        "jos:4k_storage_block",
+        "4k_storage_block",
+        [0x78, 0x90, 0x9C],
+        true,
+    ),
+    mac(
+        "jos:16k_storage_block",
+        "16k_storage_block",
+        [0x54, 0x6E, 0x7A],
+        true,
+    ),
+    mac(
+        "jos:64k_storage_block",
+        "64k_storage_block",
+        [0x37, 0x47, 0x4F],
+        true,
+    ),
+];
+
+/// Crafting ingredients, processors, disks.
+pub const ITEMS: &[ItemDef] = &[
+    it(
+        "jos:silicon",
+        "silicon",
+        "minecraft:iron_ingot",
+        [0xC0, 0xC8, 0xD0],
+        false,
+    ),
+    it(
+        "jos:raw_silicon",
+        "raw_silicon",
+        "minecraft:raw_iron",
+        [0xB0, 0xA0, 0x90],
+        false,
+    ),
+    it(
+        "jos:quartz_enriched_iron",
+        "quartz_enriched_iron",
+        "minecraft:iron_ingot",
+        [0xE8, 0xE0, 0xD8],
+        false,
+    ),
+    it(
+        "jos:processor_binding",
+        "processor_binding",
+        "minecraft:slime_ball",
+        [0x8D, 0x6E, 0x63],
+        false,
+    ),
+    it(
+        "jos:basic_processor",
+        "basic_processor",
+        "minecraft:paper",
+        [0x8B, 0xC3, 0x4A],
+        false,
+    ),
+    it(
+        "jos:improved_processor",
+        "improved_processor",
+        "minecraft:paper",
+        [0x42, 0xA5, 0xF5],
+        false,
+    ),
+    it(
+        "jos:advanced_processor",
+        "advanced_processor",
+        "minecraft:paper",
+        [0xAB, 0x47, 0xBC],
+        false,
+    ),
+    it(
+        "jos:1k_storage_part",
+        "1k_storage_part",
+        "minecraft:paper",
+        [0xA5, 0xD6, 0xA7],
+        false,
+    ),
+    it(
+        "jos:4k_storage_part",
+        "4k_storage_part",
+        "minecraft:paper",
+        [0x81, 0xC7, 0x84],
+        false,
+    ),
+    it(
+        "jos:16k_storage_part",
+        "16k_storage_part",
+        "minecraft:paper",
+        [0x66, 0xBB, 0x6A],
+        false,
+    ),
+    it(
+        "jos:64k_storage_part",
+        "64k_storage_part",
+        "minecraft:paper",
+        [0x43, 0xA0, 0x47],
+        false,
+    ),
+    it(
+        "jos:1k_storage_disk",
+        "1k_storage_disk",
+        "minecraft:music_disc_13",
+        [0xA5, 0xD6, 0xA7],
+        true,
+    ),
+    it(
+        "jos:4k_storage_disk",
+        "4k_storage_disk",
+        "minecraft:music_disc_cat",
+        [0x81, 0xC7, 0x84],
+        true,
+    ),
+    it(
+        "jos:16k_storage_disk",
+        "16k_storage_disk",
+        "minecraft:music_disc_blocks",
+        [0x66, 0xBB, 0x6A],
+        true,
+    ),
+    it(
+        "jos:64k_storage_disk",
+        "64k_storage_disk",
+        "minecraft:music_disc_chirp",
+        [0x43, 0xA0, 0x47],
+        true,
+    ),
+    it(
+        "jos:wrench",
+        "wrench",
+        "minecraft:stick",
+        [0x90, 0xA4, 0xAE],
+        false,
+    ),
+    it(
+        "jos:construction_core",
+        "construction_core",
+        "minecraft:glowstone_dust",
+        [0xFF, 0xEB, 0x3B],
+        false,
+    ),
+    it(
+        "jos:destruction_core",
+        "destruction_core",
+        "minecraft:redstone",
+        [0xF4, 0x43, 0x36],
+        false,
+    ),
+];
+
+/// Block by namespaced name or path.
+#[must_use]
+pub fn block_by_name(name: &str) -> Option<&'static BlockDef> {
+    let name = name.strip_prefix("jos:").unwrap_or(name);
+    BLOCKS
+        .iter()
+        .find(|b| b.path == name || b.name.ends_with(name))
+}
+
+/// Item by namespaced name or path.
+#[must_use]
+pub fn item_by_name(name: &str) -> Option<&'static ItemDef> {
+    let name = name.strip_prefix("jos:").unwrap_or(name);
+    ITEMS
+        .iter()
+        .find(|i| i.path == name || i.name.ends_with(name))
+}
+
+/// Kit given by `/jos kit`.
+#[must_use]
+pub fn kit_names() -> Vec<&'static str> {
+    vec![
+        "jos:controller",
+        "jos:cable",
+        "jos:disk_drive",
+        "jos:grid",
+        "jos:crafting_grid",
+        "jos:importer",
+        "jos:exporter",
+        "jos:1k_storage_disk",
+        "jos:4k_storage_disk",
+        "jos:silicon",
+        "jos:basic_processor",
+    ]
+}
+
+/// Per-tick PF for a machine, from data-driven config.
+#[must_use]
+pub fn usage_for(path: &str, config: &EnergyConfig) -> PumpkinFlux {
+    match path {
+        "cable" => config.usage.cable,
+        "importer" => config.usage.importer,
+        "exporter" => config.usage.exporter,
+        "interface" => config.usage.interface,
+        "external_storage" => config.usage.external_storage,
+        "detector" => config.usage.detector,
+        "grid" => config.usage.grid,
+        "crafting_grid" => config.usage.crafting_grid,
+        "disk_drive" => config.usage.disk_drive,
+        "disk_interface" => config.usage.disk_interface,
+        "constructor" => config.usage.constructor,
+        "destructor" => config.usage.destructor,
+        "storage_monitor" => config.usage.storage_monitor,
+        "1k_storage_block" => config.usage.one_k_storage_block,
+        "4k_storage_block" => config.usage.four_k_storage_block,
+        "16k_storage_block" => config.usage.sixteen_k_storage_block,
+        "64k_storage_block" => config.usage.sixty_four_k_storage_block,
+        _ => PumpkinFlux::ZERO,
+    }
+}
+
+/// Disk variant for a disk item or storage block.
+#[must_use]
+pub fn disk_variant(path: &str) -> Option<ItemStorageVariant> {
+    match path {
+        "1k_storage_disk" | "1k_storage_block" => Some(ItemStorageVariant::OneK),
+        "4k_storage_disk" | "4k_storage_block" => Some(ItemStorageVariant::FourK),
+        "16k_storage_disk" | "16k_storage_block" => Some(ItemStorageVariant::SixteenK),
+        "64k_storage_disk" | "64k_storage_block" => Some(ItemStorageVariant::SixtyFourK),
+        _ => None,
+    }
+}
+
+/// Energy buffer size at a machine (controller uses config capacity).
+#[must_use]
+pub fn energy_capacity(path: &str, config: &EnergyConfig) -> PumpkinFlux {
+    if path == "controller" {
+        config.controller.capacity
+    } else {
+        let use_tick = usage_for(path, config);
+        PumpkinFlux(use_tick.get().max(1) * 8)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v01_block_set_includes_crafting_grid_and_cables() {
+        assert!(block_by_name("jos:controller").is_some());
+        assert!(block_by_name("crafting_grid").is_some());
+        assert_eq!(block_by_name("cable").unwrap().fallback, Fallback::Cable);
+        assert_eq!(BLOCKS.len(), 18);
+        assert!(item_by_name("1k_storage_disk").unwrap().disk);
+    }
+
+    #[test]
+    fn names_are_stable() {
+        for b in BLOCKS {
+            assert!(b.name.starts_with("jos:"));
+            assert_eq!(b.be_type, b.name);
+        }
+        for i in ITEMS {
+            assert_eq!(i.item_model, i.name);
+        }
+    }
+}

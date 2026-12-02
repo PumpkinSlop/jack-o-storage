@@ -1,0 +1,305 @@
+//! PumpkinSlop companion protocol v1 extras for Jack O'Storage.
+//!
+//! Additive on play `pumpkinslop:s2c` / `pumpkinslop:c2s`. Config-phase uses the
+//! same channel names. Unknown ids stay ignored.
+
+/// Protocol version. Same as companion `Caps.PROTOCOL_VERSION`.
+pub const PROTOCOL_VERSION: u32 = 1;
+/// Server → client channel.
+pub const CHANNEL_S2C: &str = "pumpkinslop:s2c";
+/// Client → server channel.
+pub const CHANNEL_C2S: &str = "pumpkinslop:c2s";
+
+/// Widget screens.
+pub const CAP_SCREEN: u32 = 1 << 0;
+/// Chunk-map widget.
+pub const CAP_CHUNK_MAP: u32 = 1 << 1;
+/// Image widgets.
+pub const CAP_WIDGET_IMAGE: u32 = 1 << 2;
+/// Party snapshots.
+pub const CAP_PARTY: u32 = 1 << 3;
+/// Registry + chunk remap + hashed pack (config-phase `Registry` packet).
+pub const CAP_REGISTRY: u32 = 1 << 4;
+/// Caps this plugin advertises in `Welcome`.
+pub const SERVER_CAPS: u32 =
+    CAP_SCREEN | CAP_CHUNK_MAP | CAP_WIDGET_IMAGE | CAP_PARTY | CAP_REGISTRY;
+
+/// C2S Hello.
+pub const C2S_HELLO: u32 = 0;
+/// S2C Welcome.
+pub const S2C_WELCOME: u32 = 0;
+/// S2C Registry (config or play). Additive id 5.
+pub const S2C_REGISTRY: u32 = 5;
+
+/// One plugin block state in a Registry packet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryBlock {
+    /// Server state id (≥ 35723).
+    pub id: u16,
+    /// Vanilla fallback state id.
+    pub fallback_id: u16,
+    /// Namespaced block name.
+    pub name: String,
+    /// State properties.
+    pub properties: Vec<(String, String)>,
+}
+
+/// One plugin item in a Registry packet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryItem {
+    /// Namespaced item name.
+    pub name: String,
+    /// Vanilla clone.
+    pub vanilla_base: String,
+    /// `minecraft:item_model`.
+    pub item_model: String,
+}
+
+/// Registry + pack metadata. Sent during config-phase (and optionally play).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistrySync {
+    /// Plugin block states in register order.
+    pub blocks: Vec<RegistryBlock>,
+    /// Plugin items.
+    pub items: Vec<RegistryItem>,
+    /// SHA-1 hex of the served zip. Empty if pack build failed.
+    pub pack_sha1: String,
+    /// HTTP URL of the served zip. Empty if pack build failed.
+    pub pack_url: String,
+}
+
+/// Hello from the companion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hello {
+    /// Protocol version the mod speaks.
+    pub protocol_version: u32,
+    /// Mod version string.
+    pub mod_version: String,
+    /// Capability bits.
+    pub capabilities: u32,
+}
+
+/// Encode S2C Welcome.
+#[must_use]
+pub fn encode_welcome(plugins: &[&str]) -> Vec<u8> {
+    let mut w = Buf::new();
+    w.varint(S2C_WELCOME);
+    w.varint(PROTOCOL_VERSION);
+    w.u32(SERVER_CAPS);
+    w.varint(plugins.len() as u32);
+    for p in plugins {
+        w.string(p);
+    }
+    w.0
+}
+
+/// Encode S2C Registry.
+#[must_use]
+pub fn encode_registry(sync: &RegistrySync) -> Vec<u8> {
+    let mut w = Buf::new();
+    w.varint(S2C_REGISTRY);
+    w.varint(sync.blocks.len() as u32);
+    for b in &sync.blocks {
+        w.u16(b.id);
+        w.u16(b.fallback_id);
+        w.string(&b.name);
+        w.varint(b.properties.len() as u32);
+        for (k, v) in &b.properties {
+            w.string(k);
+            w.string(v);
+        }
+    }
+    w.varint(sync.items.len() as u32);
+    for i in &sync.items {
+        w.string(&i.name);
+        w.string(&i.vanilla_base);
+        w.string(&i.item_model);
+    }
+    w.string(&sync.pack_sha1);
+    w.string(&sync.pack_url);
+    w.0
+}
+
+/// Decode C2S Hello. `None` if not Hello or truncated.
+#[must_use]
+pub fn decode_hello(data: &[u8]) -> Option<Hello> {
+    let mut r = Reader { data, pos: 0 };
+    let id = r.varint()?;
+    if id != C2S_HELLO {
+        return None;
+    }
+    Some(Hello {
+        protocol_version: r.varint()?,
+        mod_version: r.string()?,
+        capabilities: r.u32()?,
+    })
+}
+
+/// Decode S2C Registry. `None` if not Registry or truncated.
+#[must_use]
+pub fn decode_registry(data: &[u8]) -> Option<RegistrySync> {
+    let mut r = Reader { data, pos: 0 };
+    if r.varint()? != S2C_REGISTRY {
+        return None;
+    }
+    let n = r.varint()? as usize;
+    let mut blocks = Vec::with_capacity(n);
+    for _ in 0..n {
+        let id = r.u16()?;
+        let fallback_id = r.u16()?;
+        let name = r.string()?;
+        let pn = r.varint()? as usize;
+        let mut properties = Vec::with_capacity(pn);
+        for _ in 0..pn {
+            properties.push((r.string()?, r.string()?));
+        }
+        blocks.push(RegistryBlock {
+            id,
+            fallback_id,
+            name,
+            properties,
+        });
+    }
+    let n = r.varint()? as usize;
+    let mut items = Vec::with_capacity(n);
+    for _ in 0..n {
+        items.push(RegistryItem {
+            name: r.string()?,
+            vanilla_base: r.string()?,
+            item_model: r.string()?,
+        });
+    }
+    Some(RegistrySync {
+        blocks,
+        items,
+        pack_sha1: r.string()?,
+        pack_url: r.string()?,
+    })
+}
+
+struct Buf(Vec<u8>);
+
+impl Buf {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+    fn u16(&mut self, v: u16) {
+        self.0.extend_from_slice(&v.to_be_bytes());
+    }
+    fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_be_bytes());
+    }
+    fn varint(&mut self, mut v: u32) {
+        loop {
+            if (v & !0x7f) == 0 {
+                self.0.push(v as u8);
+                break;
+            }
+            self.0.push((v as u8 & 0x7f) | 0x80);
+            v >>= 7;
+        }
+    }
+    fn string(&mut self, s: &str) {
+        let b = s.as_bytes();
+        self.varint(b.len() as u32);
+        self.0.extend_from_slice(b);
+    }
+}
+
+struct Reader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl Reader<'_> {
+    fn u8(&mut self) -> Option<u8> {
+        let b = *self.data.get(self.pos)?;
+        self.pos += 1;
+        Some(b)
+    }
+    fn u16(&mut self) -> Option<u16> {
+        let hi = u16::from(self.u8()?);
+        let lo = u16::from(self.u8()?);
+        Some((hi << 8) | lo)
+    }
+    fn u32(&mut self) -> Option<u32> {
+        let a = u32::from(self.u8()?);
+        let b = u32::from(self.u8()?);
+        let c = u32::from(self.u8()?);
+        let d = u32::from(self.u8()?);
+        Some((a << 24) | (b << 16) | (c << 8) | d)
+    }
+    fn varint(&mut self) -> Option<u32> {
+        let mut value = 0u32;
+        let mut shift = 0;
+        loop {
+            let b = self.u8()?;
+            value |= u32::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                return Some(value);
+            }
+            shift += 7;
+            if shift >= 35 {
+                return None;
+            }
+        }
+    }
+    fn string(&mut self) -> Option<String> {
+        let len = self.varint()? as usize;
+        if len > 32767 || self.pos + len > self.data.len() {
+            return None;
+        }
+        let s = std::str::from_utf8(&self.data[self.pos..self.pos + len]).ok()?;
+        self.pos += len;
+        Some(s.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_roundtrip() {
+        let sync = RegistrySync {
+            blocks: vec![RegistryBlock {
+                id: 35723,
+                fallback_id: 12,
+                name: "jos:controller".into(),
+                properties: vec![("facing".into(), "north".into())],
+            }],
+            items: vec![RegistryItem {
+                name: "jos:silicon".into(),
+                vanilla_base: "minecraft:iron_ingot".into(),
+                item_model: "jos:silicon".into(),
+            }],
+            pack_sha1: "a".repeat(40),
+            pack_url: "https://example.test/pack.zip".into(),
+        };
+        let bytes = encode_registry(&sync);
+        assert_eq!(bytes[0], S2C_REGISTRY as u8);
+        assert_eq!(decode_registry(&bytes), Some(sync));
+    }
+
+    #[test]
+    fn hello_roundtrip_matches_java_layout() {
+        // Same layout as Protocol.encodeHello.
+        let mut w = Buf::new();
+        w.varint(C2S_HELLO);
+        w.varint(1);
+        w.string("0.1.0");
+        w.u32(CAP_REGISTRY);
+        let hello = decode_hello(&w.0).unwrap();
+        assert_eq!(hello.protocol_version, 1);
+        assert_eq!(hello.mod_version, "0.1.0");
+        assert_eq!(hello.capabilities, CAP_REGISTRY);
+        assert!(decode_hello(&[1]).is_none());
+    }
+
+    #[test]
+    fn welcome_starts_with_id_zero() {
+        let b = encode_welcome(&["jos"]);
+        assert_eq!(b[0], 0);
+        assert!(b.len() > 4);
+    }
+}

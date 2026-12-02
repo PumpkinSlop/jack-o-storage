@@ -1,0 +1,137 @@
+//! Java resource-pack assets for Jack O'Storage models and textures.
+
+use crate::content::{BLOCKS, ITEMS};
+use crate::png::solid_16;
+
+/// One pack file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asset {
+    /// Path inside the zip (`assets/...`).
+    pub path: String,
+    /// File bytes.
+    pub data: Vec<u8>,
+}
+
+/// Generated pack files (pack.mcmeta, lang, blockstates, models, textures).
+#[must_use]
+pub fn assets() -> Vec<Asset> {
+    let mut out = Vec::new();
+    out.push(Asset {
+        path: "pack.mcmeta".into(),
+        data: br#"{
+  "pack": {
+    "pack_format": 69,
+    "description": "Jack O'Storage"
+  }
+}
+"#
+        .to_vec(),
+    });
+    let mut lang = String::from("{\n");
+    let mut first = true;
+    for b in BLOCKS {
+        if !first {
+            lang.push_str(",\n");
+        }
+        first = false;
+        let pretty = b.path.replace('_', " ");
+        lang.push_str(&format!(
+            "  \"block.jos.{}\": \"{}\",\n  \"item.jos.{}\": \"{}\"",
+            b.path,
+            title(&pretty),
+            b.path,
+            title(&pretty)
+        ));
+        out.push(Asset {
+            path: format!("assets/jos/blockstates/{}.json", b.path),
+            data: format!(
+                "{{\n  \"variants\": {{\n    \"\": {{ \"model\": \"jos:block/{}\" }}\n  }}\n}}\n",
+                b.path
+            )
+            .into_bytes(),
+        });
+        out.push(Asset {
+            path: format!("assets/jos/models/block/{}.json", b.path),
+            data: format!(
+                "{{\n  \"parent\": \"minecraft:block/cube_all\",\n  \"textures\": {{ \"all\": \"jos:block/{}\" }}\n}}\n",
+                b.path
+            )
+            .into_bytes(),
+        });
+        out.push(Asset {
+            path: format!("assets/jos/models/item/{}.json", b.path),
+            data: format!("{{\n  \"parent\": \"jos:block/{}\"\n}}\n", b.path).into_bytes(),
+        });
+        out.push(Asset {
+            path: format!("assets/jos/textures/block/{}.png", b.path),
+            data: solid_16(b.color),
+        });
+        out.push(Asset {
+            path: format!("assets/jos/textures/item/{}.png", b.path),
+            data: solid_16(b.color),
+        });
+    }
+    for i in ITEMS {
+        lang.push_str(",\n");
+        lang.push_str(&format!(
+            "  \"item.jos.{}\": \"{}\"",
+            i.path,
+            title(&i.path.replace('_', " "))
+        ));
+        out.push(Asset {
+            path: format!("assets/jos/models/item/{}.json", i.path),
+            data: format!(
+                "{{\n  \"parent\": \"minecraft:item/generated\",\n  \"textures\": {{ \"layer0\": \"jos:item/{}\" }}\n}}\n",
+                i.path
+            )
+            .into_bytes(),
+        });
+        out.push(Asset {
+            path: format!("assets/jos/textures/item/{}.png", i.path),
+            data: solid_16(i.color),
+        });
+    }
+    lang.push_str("\n}\n");
+    out.push(Asset {
+        path: "assets/jos/lang/en_us.json".into(),
+        data: lang.into_bytes(),
+    });
+    out
+}
+
+fn title(s: &str) -> String {
+    let mut out = String::new();
+    for (i, w) in s.split_whitespace().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let mut c = w.chars();
+        if let Some(f) = c.next() {
+            out.extend(f.to_uppercase());
+            out.extend(c);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pack_contains_controller_and_disk() {
+        let a = assets();
+        assert!(
+            a.iter()
+                .any(|x| x.path == "assets/jos/models/block/controller.json")
+        );
+        assert!(
+            a.iter()
+                .any(|x| x.path == "assets/jos/textures/item/1k_storage_disk.png")
+        );
+        assert!(a.iter().any(|x| x.path == "pack.mcmeta"));
+        let lang = a.iter().find(|x| x.path.ends_with("en_us.json")).unwrap();
+        let s = String::from_utf8_lossy(&lang.data);
+        assert!(s.contains("block.jos.crafting_grid"));
+    }
+}
