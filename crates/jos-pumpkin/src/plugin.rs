@@ -328,6 +328,17 @@ impl Plugin for JosPlugin {
         let jos = Command::new(&["jos".to_string()], "Jack O'Storage")
             .then(CommandNode::literal("kit").execute(KitCmd))
             .then(CommandNode::literal("give").execute(KitCmd));
+        // The host gates commands on `<plugin>:<perm>`; it must be registered or nobody has it.
+        if let Err(e) = context.register_permission(&pumpkin_plugin_api::permission::Permission {
+            node: "jos:jos.command".to_owned(),
+            description: "Use /jos (play-test kit)".to_owned(),
+            default: pumpkin_plugin_api::permission::PermissionDefault::Op(
+                pumpkin_plugin_api::permission::PermissionLevel::Two,
+            ),
+            children: Vec::new(),
+        }) {
+            eprintln!("jos: register permission failed: {e}");
+        }
         context.register_command(jos, "jos.command");
         Ok(())
     }
