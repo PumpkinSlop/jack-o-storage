@@ -278,6 +278,101 @@ pub const ITEMS: &[ItemDef] = &[
     ),
 ];
 
+/// Path after `jos:` for a namespaced id.
+#[must_use]
+pub fn id_path(name: &str) -> &str {
+    name.strip_prefix("jos:").unwrap_or(name)
+}
+
+/// Translation key for a jos item (`item.jos.controller`).
+#[must_use]
+pub fn item_translation_key(name: &str) -> String {
+    format!("item.jos.{}", id_path(name))
+}
+
+/// Translation key for a jos block (`block.jos.controller`).
+#[must_use]
+pub fn block_translation_key(name: &str) -> String {
+    format!("block.jos.{}", id_path(name))
+}
+
+/// Translation key for a jos GUI title (`gui.jos.grid`).
+#[must_use]
+pub fn gui_translation_key(path: &str) -> String {
+    format!("gui.jos.{}", id_path(path))
+}
+
+/// `en_us` entries for companion Registry translations (blocks, items, GUI titles).
+#[must_use]
+pub fn translation_entries_en_us() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for b in BLOCKS {
+        let pretty = display_name(b.path);
+        out.push((block_translation_key(b.name), pretty.to_string()));
+        out.push((item_translation_key(b.name), pretty.to_string()));
+    }
+    for i in ITEMS {
+        out.push((
+            item_translation_key(i.name),
+            display_name(i.path).to_string(),
+        ));
+    }
+    out.push((gui_translation_key("grid"), "Grid".into()));
+    out.push((gui_translation_key("crafting_grid"), "Crafting Grid".into()));
+    out.push((gui_translation_key("disk_drive"), "Disk Drive".into()));
+    out
+}
+
+/// Player-facing name for item_name, custom_name fallback, and pack lang.
+#[must_use]
+pub fn display_name(path: &str) -> &'static str {
+    match id_path(path) {
+        "controller" => "Controller",
+        "cable" => "Cable",
+        "disk_drive" => "Disk Drive",
+        "grid" => "Grid",
+        "crafting_grid" => "Crafting Grid",
+        "importer" => "Importer",
+        "exporter" => "Exporter",
+        "interface" => "Interface",
+        "external_storage" => "External Storage",
+        "detector" => "Detector",
+        "constructor" => "Constructor",
+        "destructor" => "Destructor",
+        "storage_monitor" => "Storage Monitor",
+        "disk_interface" => "Disk Interface",
+        "1k_storage_block" => "Storage Block (1k)",
+        "4k_storage_block" => "Storage Block (4k)",
+        "16k_storage_block" => "Storage Block (16k)",
+        "64k_storage_block" => "Storage Block (64k)",
+        "silicon" => "Silicon",
+        "raw_silicon" => "Raw Silicon",
+        "quartz_enriched_iron" => "Quartz Enriched Iron",
+        "processor_binding" => "Processor Binding",
+        "basic_processor" => "Basic Processor",
+        "improved_processor" => "Improved Processor",
+        "advanced_processor" => "Advanced Processor",
+        "1k_storage_part" => "Storage Part (1k)",
+        "4k_storage_part" => "Storage Part (4k)",
+        "16k_storage_part" => "Storage Part (16k)",
+        "64k_storage_part" => "Storage Part (64k)",
+        "1k_storage_disk" => "Storage Disk (1k)",
+        "4k_storage_disk" => "Storage Disk (4k)",
+        "16k_storage_disk" => "Storage Disk (16k)",
+        "64k_storage_disk" => "Storage Disk (64k)",
+        "wrench" => "Wrench",
+        "construction_core" => "Construction Core",
+        "destruction_core" => "Destruction Core",
+        _ => "Unknown",
+    }
+}
+
+/// True when `name` is a registered jos block or item id.
+#[must_use]
+pub fn is_jos_id(name: &str) -> bool {
+    block_by_name(name).is_some() || item_by_name(name).is_some()
+}
+
 /// Block by namespaced name or path.
 #[must_use]
 pub fn block_by_name(name: &str) -> Option<&'static BlockDef> {
@@ -373,6 +468,17 @@ mod tests {
         assert_eq!(block_by_name("cable").unwrap().fallback, Fallback::Cable);
         assert_eq!(BLOCKS.len(), 18);
         assert!(item_by_name("1k_storage_disk").unwrap().disk);
+        assert_eq!(display_name("jos:controller"), "Controller");
+        assert_eq!(display_name("1k_storage_disk"), "Storage Disk (1k)");
+        let keys = translation_entries_en_us();
+        assert!(
+            keys.iter()
+                .any(|(k, v)| k == "item.jos.controller" && v == "Controller")
+        );
+        assert!(
+            keys.iter()
+                .any(|(k, v)| k == "gui.jos.disk_drive" && v == "Disk Drive")
+        );
     }
 
     #[test]

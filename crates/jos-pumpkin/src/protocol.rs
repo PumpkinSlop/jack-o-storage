@@ -55,6 +55,15 @@ pub struct RegistryItem {
     pub item_model: String,
 }
 
+/// One locale table inside a Registry packet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryLocale {
+    /// Minecraft language code (`en_us` required).
+    pub locale: String,
+    /// `translation key -> text` pairs for this locale.
+    pub entries: Vec<(String, String)>,
+}
+
 /// Registry + pack metadata. Sent during config-phase (and optionally play).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistrySync {
@@ -66,6 +75,8 @@ pub struct RegistrySync {
     pub pack_sha1: String,
     /// HTTP URL of the served zip. Empty if pack build failed.
     pub pack_url: String,
+    /// Per-locale translation tables. `en_us` must be present when this is non-empty.
+    pub translations: Vec<RegistryLocale>,
 }
 
 /// Hello from the companion.
@@ -117,6 +128,15 @@ pub fn encode_registry(sync: &RegistrySync) -> Vec<u8> {
     }
     w.string(&sync.pack_sha1);
     w.string(&sync.pack_url);
+    w.varint(sync.translations.len() as u32);
+    for locale in &sync.translations {
+        w.string(&locale.locale);
+        w.varint(locale.entries.len() as u32);
+        for (key, text) in &locale.entries {
+            w.string(key);
+            w.string(text);
+        }
+    }
     w.0
 }
 
@@ -169,11 +189,30 @@ pub fn decode_registry(data: &[u8]) -> Option<RegistrySync> {
             item_model: r.string()?,
         });
     }
+    let pack_sha1 = r.string()?;
+    let pack_url = r.string()?;
+    let translations = if r.remaining() == 0 {
+        Vec::new()
+    } else {
+        let n = r.varint()? as usize;
+        let mut locales = Vec::with_capacity(n);
+        for _ in 0..n {
+            let locale = r.string()?;
+            let en = r.varint()? as usize;
+            let mut entries = Vec::with_capacity(en);
+            for _ in 0..en {
+                entries.push((r.string()?, r.string()?));
+            }
+            locales.push(RegistryLocale { locale, entries });
+        }
+        locales
+    };
     Some(RegistrySync {
         blocks,
         items,
-        pack_sha1: r.string()?,
-        pack_url: r.string()?,
+        pack_sha1,
+        pack_url,
+        translations,
     })
 }
 
@@ -212,6 +251,9 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
+    fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.pos)
+    }
     fn u8(&mut self) -> Option<u8> {
         let b = *self.data.get(self.pos)?;
         self.pos += 1;
@@ -275,10 +317,32 @@ mod tests {
             }],
             pack_sha1: "a".repeat(40),
             pack_url: "https://example.test/pack.zip".into(),
+            translations: vec![RegistryLocale {
+                locale: "en_us".into(),
+                entries: vec![("item.jos.controller".into(), "Controller".into())],
+            }],
         };
         let bytes = encode_registry(&sync);
         assert_eq!(bytes[0], S2C_REGISTRY as u8);
         assert_eq!(decode_registry(&bytes), Some(sync));
+    }
+
+    #[test]
+    fn registry_without_trailing_translations_still_decodes() {
+        let sync = RegistrySync {
+            blocks: Vec::new(),
+            items: Vec::new(),
+            pack_sha1: String::new(),
+            pack_url: String::new(),
+            translations: Vec::new(),
+        };
+        let mut w = Buf::new();
+        w.varint(S2C_REGISTRY);
+        w.varint(0);
+        w.varint(0);
+        w.string("");
+        w.string("");
+        assert_eq!(decode_registry(&w.0), Some(sync));
     }
 
     #[test]

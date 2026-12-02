@@ -105,7 +105,8 @@ Companion optional. Vanilla sees note_block / chorus_plant + chest GUIs.
 3. Put a `1k` disk in the drive GUI (slots 0–7)
 4. Open the **grid**, insert items from the cursor
 5. `/pf get` on the controller — stored PF, capacity 1000
-6. Companion: Hello then plugin block ids; config-phase `Registry` remaps chunks + caches the pack by SHA-1
+6. Companion: Hello then plugin block ids; config-phase `Registry` remaps chunks, injects `item.jos.*` translations, caches the pack by SHA-1
+7. Break a placed machine: it stays gone and drops the named jos item (disks too on a drive)
 
 See [docs/PLAYTEST.md](docs/PLAYTEST.md).
 

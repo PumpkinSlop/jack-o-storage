@@ -35,14 +35,14 @@ pub fn assets() -> Vec<Asset> {
             lang.push_str(",\n");
         }
         first = false;
-        let pretty = b.path.replace('_', " ");
+        let pretty = crate::content::display_name(b.path);
         lang.push_str(&format!(
             "  \"block.jos.{}\": \"{}\",\n  \"item.jos.{}\": \"{}\"",
-            b.path,
-            title(&pretty),
-            b.path,
-            title(&pretty)
+            b.path, pretty, b.path, pretty
         ));
+        if matches!(b.path, "grid" | "crafting_grid" | "disk_drive") {
+            lang.push_str(&format!(",\n  \"gui.jos.{}\": \"{}\"", b.path, pretty));
+        }
         out.push(Asset {
             path: format!("assets/jos/blockstates/{}.json", b.path),
             data: format!(
@@ -85,7 +85,7 @@ pub fn assets() -> Vec<Asset> {
         lang.push_str(&format!(
             "  \"item.jos.{}\": \"{}\"",
             i.path,
-            title(&i.path.replace('_', " "))
+            crate::content::display_name(i.path)
         ));
         out.push(Asset {
             path: format!("assets/jos/models/item/{}.json", i.path),
@@ -113,21 +113,6 @@ pub fn assets() -> Vec<Asset> {
         path: "assets/jos/lang/en_us.json".into(),
         data: lang.into_bytes(),
     });
-    out
-}
-
-fn title(s: &str) -> String {
-    let mut out = String::new();
-    for (i, w) in s.split_whitespace().enumerate() {
-        if i > 0 {
-            out.push(' ');
-        }
-        let mut c = w.chars();
-        if let Some(f) = c.next() {
-            out.extend(f.to_uppercase());
-            out.extend(c);
-        }
-    }
     out
 }
 
@@ -161,5 +146,8 @@ mod tests {
         let lang = a.iter().find(|x| x.path.ends_with("en_us.json")).unwrap();
         let s = String::from_utf8_lossy(&lang.data);
         assert!(s.contains("block.jos.crafting_grid"));
+        assert!(s.contains("Storage Disk (1k)"), "{s}");
+        assert!(s.contains("\"item.jos.controller\": \"Controller\""), "{s}");
+        assert!(s.contains("\"gui.jos.disk_drive\": \"Disk Drive\""), "{s}");
     }
 }
