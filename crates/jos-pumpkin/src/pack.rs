@@ -20,8 +20,9 @@ pub fn assets() -> Vec<Asset> {
         path: "pack.mcmeta".into(),
         data: br#"{
   "pack": {
-    "pack_format": 69,
-    "description": "Jack O'Storage"
+    "description": "Jack O'Storage",
+    "min_format": [97, 1],
+    "max_format": 97
   }
 }
 "#
@@ -63,6 +64,14 @@ pub fn assets() -> Vec<Asset> {
             data: format!("{{\n  \"parent\": \"jos:block/{}\"\n}}\n", b.path).into_bytes(),
         });
         out.push(Asset {
+            path: format!("assets/jos/items/{}.json", b.path),
+            data: format!(
+                "{{\n  \"model\": {{\n    \"type\": \"minecraft:model\",\n    \"model\": \"jos:item/{}\"\n  }}\n}}\n",
+                b.path
+            )
+            .into_bytes(),
+        });
+        out.push(Asset {
             path: format!("assets/jos/textures/block/{}.png", b.path),
             data: solid_16(b.color),
         });
@@ -82,6 +91,14 @@ pub fn assets() -> Vec<Asset> {
             path: format!("assets/jos/models/item/{}.json", i.path),
             data: format!(
                 "{{\n  \"parent\": \"minecraft:item/generated\",\n  \"textures\": {{ \"layer0\": \"jos:item/{}\" }}\n}}\n",
+                i.path
+            )
+            .into_bytes(),
+        });
+        out.push(Asset {
+            path: format!("assets/jos/items/{}.json", i.path),
+            data: format!(
+                "{{\n  \"model\": {{\n    \"type\": \"minecraft:model\",\n    \"model\": \"jos:item/{}\"\n  }}\n}}\n",
                 i.path
             )
             .into_bytes(),
@@ -130,6 +147,17 @@ mod tests {
                 .any(|x| x.path == "assets/jos/textures/item/1k_storage_disk.png")
         );
         assert!(a.iter().any(|x| x.path == "pack.mcmeta"));
+        let meta = a.iter().find(|x| x.path == "pack.mcmeta").unwrap();
+        let meta_s = String::from_utf8_lossy(&meta.data);
+        assert!(meta_s.contains("97"), "{meta_s}");
+        assert!(
+            a.iter()
+                .any(|x| x.path == "assets/jos/items/controller.json")
+        );
+        assert!(
+            a.iter()
+                .any(|x| x.path == "assets/jos/items/1k_storage_disk.json")
+        );
         let lang = a.iter().find(|x| x.path.ends_with("en_us.json")).unwrap();
         let s = String::from_utf8_lossy(&lang.data);
         assert!(s.contains("block.jos.crafting_grid"));

@@ -22,7 +22,7 @@ use pumpkin_plugin_api::energy;
 use pumpkin_plugin_api::events::{
     BlockBreakEvent, BlockPlaceEvent, EventHandler, EventRef, InventoryClickEvent,
     InventoryCloseEvent, PlayerConfigureEvent, PlayerCustomPayloadEvent, PlayerInteractEvent,
-    PluginBlockEntityTickEvent,
+    PlayerJoinEvent, PlayerResourcePackStatusEvent, PluginBlockEntityTickEvent,
 };
 use pumpkin_plugin_api::gui::Gui;
 use pumpkin_plugin_api::host::command::{
@@ -303,6 +303,12 @@ impl Plugin for JosPlugin {
             EventPriority::Normal,
             true,
         );
+        context.register_event_handler::<PlayerJoinEvent, _>(OnJoin, EventPriority::Normal, false);
+        context.register_event_handler::<PlayerResourcePackStatusEvent, _>(
+            OnPackStatus,
+            EventPriority::Normal,
+            false,
+        );
         context.register_event_handler::<BlockPlaceEvent, _>(OnPlace, EventPriority::High, true);
         context.register_event_handler::<PlayerInteractEvent, _>(
             OnInteract,
@@ -337,9 +343,10 @@ impl Plugin for JosPlugin {
             ),
             children: Vec::new(),
         }) {
-            eprintln!("jos: register permission failed: {e}");
+            tracing::warn!("jos register permission failed: {e}");
         }
         context.register_command(jos, "jos.command");
+        tracing::info!("jos plugin loaded");
         Ok(())
     }
 }
@@ -412,7 +419,42 @@ async fn build_pack() -> Result<()> {
         st.registry.pack_sha1 = built.sha1.clone();
         st.registry.pack_url = built.url.clone();
     });
+    tracing::info!(
+        sha1 = %built.sha1,
+        url = %built.url,
+        size = built.size,
+        assets = built.assets.len(),
+        "jos resource pack built"
+    );
     Ok(())
+}
+
+async fn offer_pack(player: &Player, reason: &str) {
+    let (sha1, url) = STATE.with(|s| {
+        let st = s.borrow();
+        (st.registry.pack_sha1.clone(), st.registry.pack_url.clone())
+    });
+    if sha1.is_empty() || url.is_empty() {
+        tracing::warn!(
+            reason,
+            "jos pack not offered: empty sha1/url (build failed?)"
+        );
+        return;
+    }
+    let Some(java) = player.as_java() else {
+        tracing::info!(reason, "jos pack skip: not a java player");
+        return;
+    };
+    let id = player.get_id();
+    tracing::info!(reason, sha1 = %sha1, url = %url, "jos sending resource pack");
+    java.send_resource_pack(pumpkin_plugin_api::player::JavaResourcePack {
+        id,
+        url,
+        hash: sha1,
+        forced: false,
+        prompt_message: Some(TextComponent::text("Jack O'Storage textures")),
+    })
+    .await;
 }
 
 struct OnConfigure;
@@ -422,11 +464,48 @@ impl EventHandler<PlayerConfigureEvent> for OnConfigure {
             return;
         };
         let uuid = ev.player_uuid;
-        let payload = STATE.with(|s| protocol::encode_registry(&s.borrow().registry));
-        // hold must run before any await; these WIT funcs are sync.
-        let _ = config_phase::hold(uuid);
-        let _ = config_phase::send_custom_payload(uuid, protocol::CHANNEL_S2C, &payload);
-        let _ = config_phase::complete(uuid);
+        let (payload, n_blocks, n_items, sha1, url) = STATE.with(|s| {
+            let st = s.borrow();
+            (
+                protocol::encode_registry(&st.registry),
+                st.registry.blocks.len(),
+                st.registry.items.len(),
+                st.registry.pack_sha1.clone(),
+                st.registry.pack_url.clone(),
+            )
+        });
+        // hold must run before any await; EventRef::get and these WIT funcs are sync.
+        match config_phase::hold(uuid) {
+            Ok(()) => tracing::info!(
+                player = %ev.player_name,
+                protocol = ev.protocol_version,
+                "jos configure hold"
+            ),
+            Err(e) => {
+                tracing::warn!(player = %ev.player_name, error = %e, "jos configure hold failed");
+                return;
+            }
+        }
+        match config_phase::send_custom_payload(uuid, protocol::CHANNEL_S2C, &payload) {
+            Ok(()) => tracing::info!(
+                player = %ev.player_name,
+                blocks = n_blocks,
+                items = n_items,
+                sha1 = %sha1,
+                url = %url,
+                bytes = payload.len(),
+                "jos configure Registry sent"
+            ),
+            Err(e) => {
+                tracing::warn!(player = %ev.player_name, error = %e, "jos configure Registry send failed")
+            }
+        }
+        match config_phase::complete(uuid) {
+            Ok(()) => tracing::info!(player = %ev.player_name, "jos configure complete"),
+            Err(e) => {
+                tracing::warn!(player = %ev.player_name, error = %e, "jos configure complete failed")
+            }
+        }
     }
 }
 
@@ -437,40 +516,67 @@ impl EventHandler<PlayerCustomPayloadEvent> for OnPayload {
             return;
         };
         if ev.channel != protocol::CHANNEL_C2S {
+            tracing::debug!(channel = %ev.channel, "jos custom payload ignored");
             return;
         }
         let Some(hello) = protocol::decode_hello(&ev.data) else {
+            tracing::info!(
+                channel = %ev.channel,
+                bytes = ev.data.len(),
+                "jos c2s payload is not Hello"
+            );
             return;
         };
         if hello.protocol_version != protocol::PROTOCOL_VERSION {
+            tracing::warn!(
+                version = hello.protocol_version,
+                "jos Hello protocol mismatch"
+            );
             return;
         }
+        tracing::info!(
+            mod_version = %hello.mod_version,
+            caps = hello.capabilities,
+            "jos Hello received"
+        );
         let id = ev.player.get_id();
         STATE.with(|s| {
             s.borrow_mut().companions.insert((id.high, id.low));
         });
         ev.player.set_sees_plugin_block_ids(true);
+        tracing::info!("jos set-sees-plugin-block-ids(true)");
         let welcome = protocol::encode_welcome(&["jos"]);
         if let Some(java) = ev.player.as_java() {
             java.send_custom_payload(protocol::CHANNEL_S2C.to_string(), welcome)
                 .await;
+            tracing::info!("jos Welcome sent");
         }
-        let (sha1, url) = STATE.with(|s| {
-            let st = s.borrow();
-            (st.registry.pack_sha1.clone(), st.registry.pack_url.clone())
-        });
-        if !sha1.is_empty() {
-            if let Some(java) = ev.player.as_java() {
-                java.send_resource_pack(pumpkin_plugin_api::player::JavaResourcePack {
-                    id,
-                    url,
-                    hash: sha1,
-                    forced: false,
-                    prompt_message: None,
-                })
-                .await;
-            }
-        }
+        offer_pack(&ev.player, "hello").await;
+    }
+}
+
+struct OnJoin;
+impl EventHandler<PlayerJoinEvent> for OnJoin {
+    async fn handle(&self, _server: Server, event: EventRef<'_, PlayerJoinEvent>) {
+        let Ok(ev) = event.get() else {
+            return;
+        };
+        tracing::info!("jos player join; offering pack to vanilla and companion");
+        offer_pack(&ev.player, "join").await;
+    }
+}
+
+struct OnPackStatus;
+impl EventHandler<PlayerResourcePackStatusEvent> for OnPackStatus {
+    async fn handle(&self, _server: Server, event: EventRef<'_, PlayerResourcePackStatusEvent>) {
+        let Ok(ev) = event.get() else {
+            return;
+        };
+        tracing::info!(
+            pack_id = %ev.pack_id,
+            status = %ev.status,
+            "jos resource pack status"
+        );
     }
 }
 
@@ -571,6 +677,9 @@ impl EventHandler<InventoryClickEvent> for OnClick {
         let Some((pos, kind)) = session else {
             return;
         };
+        // Inventory WIT only. Never open_gui/close_screen here: this handler is
+        // High+blocking, and a nested screen close traps the store
+        // (LegacySyncReentry) the same way OnClose used to.
         handle_click(&ev.player, pos, kind, ev.slot, ev.click_type, ev.cursor).await;
         let _ = event.update(|e| e.cancelled = true);
     }
@@ -590,7 +699,9 @@ impl EventHandler<InventoryCloseEvent> for OnClose {
                 screen: ev.screen_id,
             });
         });
-        let _ = ev.player.close_screen(ev.screen_id).await;
+        // Do not call player.close_screen here: the host is already closing
+        // this screen. A nested close re-enters the store and traps
+        // (LegacySyncReentry), killing every later event handler.
     }
 }
 
