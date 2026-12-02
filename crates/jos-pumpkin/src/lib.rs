@@ -1,10 +1,19 @@
-//! PumpkinMC plugin stub for Jack O'Storage.
+//! Jack O'Storage PumpkinMC plugin.
 //!
-//! M0 does **not** implement the game plugin. Logic lives in `jos-core`,
-//! `jos-resource`, `jos-storage`, `jos-network`, and `jos-query`. This crate
-//! exists so the workspace layout matches later milestones.
+//! Registers v0.1 machines, items, block entities, energy, and a server-built
+//! resource pack against PumpkinSlop/Pumpkin plugin API v0.2 (`PLUGIN_API_VERSION`
+//! 12). Companion protocol: config-phase `Registry` + play `Hello` →
+//! `set-sees-plugin-block-ids`.
 
 #![deny(missing_docs)]
 
-/// Marker that the PumpkinMC plugin is not implemented yet.
-pub const NOT_IMPLEMENTED: &str = "jos-pumpkin is a stub until a later milestone";
+pub mod content;
+pub mod nbt;
+pub mod pack;
+pub mod png;
+pub mod protocol;
+
+mod plugin;
+
+/// Plugin crate version.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

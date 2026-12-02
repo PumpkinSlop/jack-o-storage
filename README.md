@@ -2,7 +2,7 @@
 
 PumpkinMC storage network. Logic port of [Refined Storage 2](https://github.com/refinedmods/refinedstorage2) (MIT). Product name is **Jack O'Storage**; do not use "Refined Storage" as this project's brand.
 
-M0 is Minecraft-independent: a Cargo workspace of Rust crates translated from RS2 modules that never import `net.minecraft`. The PumpkinMC plugin crate is a stub.
+Minecraft-independent RS2 logic in `jos-core` / `jos-resource` / `jos-storage` / `jos-network` / `jos-query`. `jos-pumpkin` is the PumpkinMC WASM plugin (API v0.2 / `PLUGIN_API_VERSION` 12) against [PumpkinSlop/Pumpkin](https://github.com/PumpkinSlop/Pumpkin) `b3e32320f`.
 
 ## Architecture
 
@@ -21,7 +21,7 @@ config/energy.toml          PF capacities + per-tick costs (RS2 FE 1:1)
         ▼
  jos-network     graph merge/split, energy, controller, disk drive, importer, exporter, grid
  jos-query       grid search lexer + Pratt parser
- jos-pumpkin     plugin stub (not implemented)
+ jos-pumpkin     PumpkinMC WASM plugin (block/item/BE/energy/pack/config)
 ```
 
 Energy unit is **Pumpkin Flux (PF)**. RS2 Forge Energy values map 1:1. Controller buffer default is **1000 PF**. Every capacity and per-tick cost loads from `config/energy.toml` (serde); missing keys fall back to RS2 defaults.
@@ -61,7 +61,7 @@ Resource identity is generic (`Clone + Eq + Hash`) so fluids can land later with
 | fluids | generic `Resource` only | deferred |
 | security, relay, detector, interface | config keys only | deferred |
 | `refinedstorage-network-test` JUnit extension | — | not ported (Rust `#[test]` instead) |
-| Minecraft / Forge / Fabric modules | `jos-pumpkin` stub | deferred |
+| Minecraft / Pumpkin WASM plugin | `jos-pumpkin` | v0.1 machines, grid, crafting grid, PF |
 
 ## Ported vs deferred
 
@@ -79,9 +79,9 @@ Resource identity is generic (`Clone + Eq + Hash`) so fluids can land later with
 
 - Autocrafting, wireless transmitters/grids, fluids as a first-class type
 - Security network, relays, detectors, interfaces, constructors/destructors
-- Creative disks, disk interface, storage monitor, pattern/crafting grids
-- PumpkinMC plugin (`jos-pumpkin` is an empty stub)
+- Creative disks, wireless grids, full vanilla recipe lookup, RS2 art
 - RS2 `network-test` JUnit fixtures (`@NetworkTest`, `@AddNetworkNode`)
+- Energy WIT still takes owned `world` handles (guest re-gets the event world)
 
 ## Build
 
@@ -89,9 +89,25 @@ Resource identity is generic (`Clone + Eq + Hash`) so fluids can land later with
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
+cargo build -p jos-pumpkin --target wasm32-wasip2 --release
 ```
 
-Requires Rust 1.83+ (CI uses stable). M0 unit tests: **123** (`jos-core` 18, `jos-resource` 37, `jos-storage` 18, `jos-network` 11, `jos-query` 39).
+Requires Rust 1.97+ (CI uses stable + `wasm32-wasip2`). Plugin `.wasm` lives in `artifacts/jos_pumpkin.wasm`.
+
+Drop `artifacts/jos_pumpkin.wasm` into the Pumpkin server `plugins/` folder (fork `master` @ `b3e32320f` or later).
+
+## Play-test
+
+Companion optional. Vanilla sees note_block / chorus_plant + chest GUIs.
+
+1. `/jos kit` (or `/jos give`)
+2. Place **controller**, **cable**, **disk drive**, **grid** in a line
+3. Put a `1k` disk in the drive GUI (slots 0–7)
+4. Open the **grid**, insert items from the cursor
+5. `/pf get` on the controller — stored PF, capacity 1000
+6. Companion: Hello then plugin block ids; config-phase `Registry` remaps chunks + caches the pack by SHA-1
+
+See [docs/PLAYTEST.md](docs/PLAYTEST.md).
 
 ## License
 

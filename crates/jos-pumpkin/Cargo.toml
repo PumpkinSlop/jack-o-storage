@@ -1,15 +1,25 @@
 [package]
 name = "jos-pumpkin"
-description = "PumpkinMC plugin stub for Jack O'Storage (not implemented in M0)"
+description = "Jack O'Storage PumpkinMC WASM plugin (v0.2 host APIs)"
 version.workspace = true
-edition.workspace = true
+edition = "2024"
 license.workspace = true
-rust-version.workspace = true
+rust-version = "1.97"
 repository.workspace = true
 authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
 
 [lints]
 workspace = true
 
 [dependencies]
-# Game plugin wiring is deferred. Do not add PumpkinMC deps in M0.
+jos-core.workspace = true
+jos-network.workspace = true
+jos-resource.workspace = true
+jos-storage.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+pumpkin-plugin-api = { package = "pumpkin-plugin-api-v0_2", git = "https://github.com/PumpkinSlop/Pumpkin", rev = "b3e32320f3e371720f474fc99ed613aa0ecb9a10" }
