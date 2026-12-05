@@ -1,7 +1,19 @@
 {
  "variants": {
-  "": {
+  "facing=north": {
    "model": "jos:block/jos/grid"
+  },
+  "facing=south": {
+   "model": "jos:block/jos/grid",
+   "y": 180
+  },
+  "facing=east": {
+   "model": "jos:block/jos/grid",
+   "y": 90
+  },
+  "facing=west": {
+   "model": "jos:block/jos/grid",
+   "y": 270
   }
  }
 }

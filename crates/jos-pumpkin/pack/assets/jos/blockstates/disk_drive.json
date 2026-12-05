@@ -1,7 +1,19 @@
 {
  "variants": {
-  "": {
+  "facing=north": {
    "model": "jos:block/disk_drive/base"
+  },
+  "facing=south": {
+   "model": "jos:block/disk_drive/base",
+   "y": 180
+  },
+  "facing=east": {
+   "model": "jos:block/disk_drive/base",
+   "y": 90
+  },
+  "facing=west": {
+   "model": "jos:block/disk_drive/base",
+   "y": 270
   }
  }
 }

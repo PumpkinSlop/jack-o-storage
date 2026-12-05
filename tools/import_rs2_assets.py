@@ -60,13 +60,11 @@ models = {
     "storage_monitor": cube("storage_monitor", "storage_monitor"),
     "detector": "jos:block/detector/unpowered",
     "interface": child("interface", "minecraft:block/cube_all", {"all": "jos:block/interface/inactive"}),
-    "constructor": child("constructor", "minecraft:block/cube", {
-        "particle": "jos:block/constructor/front", "north": "jos:block/constructor/front",
-        **{s: "jos:block/side" for s in ("south", "east", "west", "up")}, "down": "jos:block/bottom"}),
-    "destructor": child("destructor", "minecraft:block/cube", {
-        "particle": "jos:block/destructor/front", "north": "jos:block/destructor/front",
-        **{s: "jos:block/side" for s in ("south", "east", "west", "up")}, "down": "jos:block/bottom"}),
 }
+for part in ("constructor", "destructor"):
+    models[part] = child(part, "jos:block/constructor_destructor/inactive", {
+        "front": f"jos:block/{part}/front", "cutout": f"jos:block/{part}/cutouts/inactive",
+        "border": "jos:block/cable/part_border", "cable": CABLE_TEX, "particle": CABLE_TEX})
 for size in ("1k", "4k", "16k", "64k"):
     models[f"{size}_storage_block"] = child(f"{size}_storage_block", "minecraft:block/cube_all",
                                             {"all": f"jos:block/storage_block/{size}_storage_block"})
@@ -74,6 +72,7 @@ for size in ("1k", "4k", "16k", "64k"):
 for part in ("importer", "exporter", "external_storage"):
     models[part] = child(part, f"jos:block/{part}/base",
                          {"cable": CABLE_TEX, "border": "jos:block/cable/part_border", "particle": CABLE_TEX})
+
 core = child("cable_core", "jos:block/cable/core/base", {"cable": CABLE_TEX, "particle": CABLE_TEX})
 ext = child("cable_extension", "jos:block/cable/extension/base", {"cable": CABLE_TEX, "particle": CABLE_TEX})
 
@@ -102,9 +101,20 @@ for name, model in list(models.items()) + [("cable_core", core), ("cable_extensi
         d = json.load(open(path)); d.setdefault("textures", {}).update({m: CABLE_TEX for m in missing})
         json.dump(d, open(path, "w"), indent=1)
 
-for name, model in models.items():
-    write(f"blockstates/{name}.json", {"variants": {"": {"model": model}}})
 rot = {"north": {}, "east": {"y": 90}, "south": {"y": 180}, "west": {"y": 270}, "up": {"x": 270}, "down": {"x": 90}}
+# Must match jos-pumpkin content: HORIZONTAL blocks get `facing` (front towards the placer),
+# ATTACHMENTS get a 6-way `facing` (the side they sit on) and a cable core.
+HORIZONTAL = ("disk_drive", "grid", "crafting_grid", "disk_interface", "storage_monitor")
+ATTACHMENTS = ("importer", "exporter", "external_storage", "constructor", "destructor")
+for name, model in models.items():
+    if name in HORIZONTAL:
+        variants = {f"facing={d}": {"model": model, **rot[d]} for d in ("north", "south", "east", "west")}
+        write(f"blockstates/{name}.json", {"variants": variants})
+    elif name in ATTACHMENTS:
+        write(f"blockstates/{name}.json", {"multipart": [{"apply": {"model": core}}] + [
+            {"when": {"facing": d}, "apply": {"model": model, **r}} for d, r in rot.items()]})
+    else:
+        write(f"blockstates/{name}.json", {"variants": {"": {"model": model}}})
 write("blockstates/cable.json", {"multipart": [{"apply": {"model": core}}] + [
     {"when": {d: "true"}, "apply": {"model": ext, **r}} for d, r in rot.items()]})
 models["cable"] = core

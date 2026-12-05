@@ -1,12 +1,10 @@
 {
- "parent": "minecraft:block/cube",
+ "parent": "jos:block/constructor_destructor/inactive",
  "textures": {
-  "particle": "jos:block/destructor/front",
-  "north": "jos:block/destructor/front",
-  "south": "jos:block/side",
-  "east": "jos:block/side",
-  "west": "jos:block/side",
-  "up": "jos:block/side",
-  "down": "jos:block/bottom"
+  "front": "jos:block/destructor/front",
+  "cutout": "jos:block/destructor/cutouts/inactive",
+  "border": "jos:block/cable/part_border",
+  "cable": "jos:block/cable/light_blue",
+  "particle": "jos:block/cable/light_blue"
  }
 }

@@ -19,6 +19,7 @@ use pumpkin_plugin_api::host::block_content::{
     self, BlockBox, BlockDefinition, BlockDrops, BlockProperty, BlockShape, ConnectDirection,
     ConnectRule, ConnectTarget, PropertyKind, PropertyValue, ShapePart,
 };
+use pumpkin_plugin_api::host::block_placement::{self, PlacementRule, PlacementSource};
 use pumpkin_plugin_api::host::item_content::{self, ItemDefinition};
 use pumpkin_plugin_api::commands::CommandHandler;
 use pumpkin_plugin_api::config_phase;
@@ -425,6 +426,30 @@ fn block_definition(b: &BlockDef) -> BlockDefinition {
         drops: BlockDrops::Nothing,
         tags: vec!["minecraft:mineable/pickaxe".into()],
     };
+    if HORIZONTAL.contains(&b.path) {
+        def.properties = vec![BlockProperty {
+            name: "facing".into(),
+            kind: PropertyKind::Enumeration(DIRECTIONS[..4].iter().map(|d| (*d).into()).collect()),
+        }];
+    }
+    if ATTACHMENTS.contains(&b.path) {
+        let inset = if matches!(b.path, "constructor" | "destructor") { 2.0 } else { 3.0 };
+        def.properties = vec![BlockProperty {
+            name: "facing".into(),
+            kind: PropertyKind::Enumeration(DIRECTIONS.iter().map(|d| (*d).into()).collect()),
+        }];
+        def.can_occlude = false;
+        let core = BlockShape::Boxes(vec![bx([CORE_MIN, CORE_MIN, CORE_MIN, CORE_MAX, CORE_MAX, CORE_MAX])]);
+        def.collision_shape = core.clone();
+        def.selection_shape = core;
+        def.shape_parts = DIRECTIONS
+            .iter()
+            .map(|d| ShapePart {
+                when: vec![PropertyValue { name: "facing".into(), value: (*d).into() }],
+                boxes: vec![bx(attachment_box(d, inset))],
+            })
+            .collect();
+    }
     if cable {
         def.properties = SIDES
             .iter()
@@ -456,19 +481,67 @@ fn block_definition(b: &BlockDef) -> BlockDefinition {
     def
 }
 
-/// Default state of a block: the state whose properties all equal the default values.
+/// Blocks with a horizontal `facing` (front towards the placer), RS2 `BaseBlock` directional.
+const HORIZONTAL: &[&str] = &["disk_drive", "grid", "crafting_grid", "disk_interface", "storage_monitor"];
+/// Cable attachments: 6-way `facing` = the side the part sits on, cable core in the middle.
+const ATTACHMENTS: &[&str] = &["importer", "exporter", "external_storage", "constructor", "destructor"];
+const DIRECTIONS: [&str; 6] = ["north", "south", "east", "west", "up", "down"];
+
+/// RS2 attachment box (`from 3,3,0 to 13,13,6`; constructor/destructor 2..14) on `side`.
+fn attachment_box(side: &str, inset: f64) -> [f64; 6] {
+    let (l, h, d) = (inset / 16.0, 1.0 - inset / 16.0, 6.0 / 16.0);
+    match side {
+        "north" => [l, l, 0.0, h, h, d],
+        "south" => [l, l, 1.0 - d, h, h, 1.0],
+        "east" => [1.0 - d, l, l, 1.0, h, h],
+        "west" => [0.0, l, l, d, h, h],
+        "up" => [l, 1.0 - d, l, h, 1.0, h],
+        _ => [l, 0.0, l, h, d, h],
+    }
+}
+
+fn property_values(kind: &PropertyKind) -> Vec<String> {
+    match kind {
+        PropertyKind::Boolean => vec!["true".into(), "false".into()],
+        PropertyKind::IntRange(b) => (b.min..=b.max).map(|i| i.to_string()).collect(),
+        PropertyKind::Enumeration(values) => values.clone(),
+    }
+}
+
+/// Default state of a block: the state whose properties all equal the default values (first
+/// property most significant, unlisted properties take their first value).
 fn default_state(def: &BlockDefinition, base: u32) -> u32 {
-    // Boolean properties list `true` first; the first property is the most significant.
     let mut index = 0u32;
     for property in &def.properties {
-        let value = def
+        let values = property_values(&property.kind);
+        let position = def
             .default_state
             .iter()
             .find(|v| v.name == property.name)
-            .map_or("true", |v| v.value.as_str());
-        index = index * 2 + u32::from(value == "false");
+            .and_then(|v| values.iter().position(|x| *x == v.value))
+            .unwrap_or(0);
+        index = index * values.len() as u32 + position as u32;
     }
     base + index
+}
+
+/// Placement rules: `facing` from the player (horizontal) or the clicked face (attachments).
+fn placement_rules(path: &str) -> Vec<PlacementRule> {
+    if HORIZONTAL.contains(&path) {
+        vec![PlacementRule {
+            property: "facing".into(),
+            source: PlacementSource::HorizontalFacing,
+            opposite: true,
+        }]
+    } else if ATTACHMENTS.contains(&path) {
+        vec![PlacementRule {
+            property: "facing".into(),
+            source: PlacementSource::ClickedFace,
+            opposite: true,
+        }]
+    } else {
+        vec![]
+    }
 }
 
 fn register_content() -> Result<()> {
@@ -476,6 +549,11 @@ fn register_content() -> Result<()> {
     for b in content::BLOCKS {
         let def = block_definition(b);
         block_content::register_block(&def).map_err(|e| format!("block {}: {e}", b.name))?;
+        let rules = placement_rules(b.path);
+        if !rules.is_empty() {
+            block_placement::set_block_placement_rules(b.name, &rules)
+                .map_err(|e| format!("placement {}: {e}", b.name))?;
+        }
         plugin_block_entity::register_type(b.be_type, b.ticking)
             .map_err(|e| format!("be {}: {e}", b.be_type))?;
         defs.push((b, def));
