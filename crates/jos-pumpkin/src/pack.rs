@@ -1,7 +1,6 @@
 //! Java resource-pack assets for Jack O'Storage models and textures.
 
 use crate::content::{BLOCKS, ITEMS};
-use crate::png::solid_16;
 
 /// One pack file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,42 +42,6 @@ pub fn assets() -> Vec<Asset> {
         if matches!(b.path, "grid" | "crafting_grid" | "disk_drive") {
             lang.push_str(&format!(",\n  \"gui.jos.{}\": \"{}\"", b.path, pretty));
         }
-        out.push(Asset {
-            path: format!("assets/jos/blockstates/{}.json", b.path),
-            data: format!(
-                "{{\n  \"variants\": {{\n    \"\": {{ \"model\": \"jos:block/{}\" }}\n  }}\n}}\n",
-                b.path
-            )
-            .into_bytes(),
-        });
-        out.push(Asset {
-            path: format!("assets/jos/models/block/{}.json", b.path),
-            data: format!(
-                "{{\n  \"parent\": \"minecraft:block/cube_all\",\n  \"textures\": {{ \"all\": \"jos:block/{}\" }}\n}}\n",
-                b.path
-            )
-            .into_bytes(),
-        });
-        out.push(Asset {
-            path: format!("assets/jos/models/item/{}.json", b.path),
-            data: format!("{{\n  \"parent\": \"jos:block/{}\"\n}}\n", b.path).into_bytes(),
-        });
-        out.push(Asset {
-            path: format!("assets/jos/items/{}.json", b.path),
-            data: format!(
-                "{{\n  \"model\": {{\n    \"type\": \"minecraft:model\",\n    \"model\": \"jos:item/{}\"\n  }}\n}}\n",
-                b.path
-            )
-            .into_bytes(),
-        });
-        out.push(Asset {
-            path: format!("assets/jos/textures/block/{}.png", b.path),
-            data: solid_16(b.color),
-        });
-        out.push(Asset {
-            path: format!("assets/jos/textures/item/{}.png", b.path),
-            data: solid_16(b.color),
-        });
     }
     for i in ITEMS {
         lang.push_str(",\n");
@@ -87,33 +50,24 @@ pub fn assets() -> Vec<Asset> {
             i.path,
             crate::content::display_name(i.path)
         ));
-        out.push(Asset {
-            path: format!("assets/jos/models/item/{}.json", i.path),
-            data: format!(
-                "{{\n  \"parent\": \"minecraft:item/generated\",\n  \"textures\": {{ \"layer0\": \"jos:item/{}\" }}\n}}\n",
-                i.path
-            )
-            .into_bytes(),
-        });
-        out.push(Asset {
-            path: format!("assets/jos/items/{}.json", i.path),
-            data: format!(
-                "{{\n  \"model\": {{\n    \"type\": \"minecraft:model\",\n    \"model\": \"jos:item/{}\"\n  }}\n}}\n",
-                i.path
-            )
-            .into_bytes(),
-        });
-        out.push(Asset {
-            path: format!("assets/jos/textures/item/{}.png", i.path),
-            data: solid_16(i.color),
-        });
     }
     lang.push_str("\n}\n");
     out.push(Asset {
         path: "assets/jos/lang/en_us.json".into(),
         data: lang.into_bytes(),
     });
+    for (path, data) in rs2::PACK_FILES {
+        out.push(Asset {
+            path: (*path).to_string(),
+            data: data.to_vec(),
+        });
+    }
     out
+}
+
+/// Models and textures from Refined Storage 2 (MIT, see `pack/LICENSE-RS2.md`), namespace `jos`.
+mod rs2 {
+    include!(concat!(env!("OUT_DIR"), "/rs2_pack.rs"));
 }
 
 #[cfg(test)]
@@ -125,11 +79,14 @@ mod tests {
         let a = assets();
         assert!(
             a.iter()
-                .any(|x| x.path == "assets/jos/models/block/controller.json")
+                .any(|x| x.path == "assets/jos/blockstates/controller.json")
         );
         assert!(
             a.iter()
                 .any(|x| x.path == "assets/jos/textures/item/1k_storage_disk.png")
+        );
+        assert!(
+            a.iter().any(|x| x.path == "LICENSE-RS2.md")
         );
         assert!(a.iter().any(|x| x.path == "pack.mcmeta"));
         let meta = a.iter().find(|x| x.path == "pack.mcmeta").unwrap();

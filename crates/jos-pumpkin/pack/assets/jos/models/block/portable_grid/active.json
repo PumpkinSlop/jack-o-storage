@@ -1,0 +1,6 @@
+{
+  "parent": "jos:block/portable_grid/base",
+  "textures": {
+    "texture1": "jos:block/portable_grid/portable_grid_2"
+  }
+}

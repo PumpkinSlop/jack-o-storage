@@ -15,7 +15,11 @@ use jos_storage::{
     CompositeStorage, CompositeStorageImpl, EmptyActor, ItemStorageDisk, ItemStorageVariant,
     Storage, StorageHandle,
 };
-use pumpkin_plugin_api::block_registry::{self, FallbackKind, PluginBlockState};
+use pumpkin_plugin_api::host::block_content::{
+    self, BlockBox, BlockDefinition, BlockDrops, BlockProperty, BlockShape, ConnectDirection,
+    ConnectRule, ConnectTarget, PropertyKind, PropertyValue, ShapePart,
+};
+use pumpkin_plugin_api::host::item_content::{self, ItemDefinition};
 use pumpkin_plugin_api::commands::CommandHandler;
 use pumpkin_plugin_api::config_phase;
 use pumpkin_plugin_api::data_components::DataComponent;
@@ -32,7 +36,6 @@ use pumpkin_plugin_api::host::command::{
 use pumpkin_plugin_api::host::event::EventPriority;
 use pumpkin_plugin_api::inventory::Inventory;
 use pumpkin_plugin_api::inventory_wit::ContainerFace;
-use pumpkin_plugin_api::item_registry::{self, PluginItem};
 use pumpkin_plugin_api::item_stack::TypedComponent;
 use pumpkin_plugin_api::permissions;
 use pumpkin_plugin_api::player::Player;
@@ -55,11 +58,24 @@ thread_local! {
     static STATE: RefCell<PluginState> = RefCell::new(PluginState::new());
 }
 
+/// A registered Jack O'Storage block: its default state and state range.
+#[derive(Clone, Copy)]
+struct JosBlock {
+    id: u16,
+    base: u16,
+    count: u16,
+}
+
+impl JosBlock {
+    const fn contains(&self, state: u16) -> bool {
+        state >= self.base && state < self.base + self.count
+    }
+}
+
 struct PluginState {
     config: EnergyConfig,
     builder: NetworkBuilderImpl,
-    blocks: HashMap<String, PluginBlockState>,
-    items: HashMap<String, PluginItem>,
+    blocks: HashMap<String, JosBlock>,
     registry: RegistrySync,
     machines: HashMap<PosKey, Machine>,
     sessions: HashMap<SessionKey, Session>,
@@ -73,7 +89,6 @@ impl PluginState {
             config,
             builder: NetworkBuilderImpl::standard(),
             blocks: HashMap::new(),
-            items: HashMap::new(),
             registry: RegistrySync {
                 blocks: Vec::new(),
                 items: Vec::new(),
@@ -290,6 +305,8 @@ impl Plugin for JosPlugin {
             permissions: vec![
                 permissions::FS_READ_DATA.into(),
                 permissions::FS_WRITE_DATA.into(),
+                "registry.blocks".into(),
+                "registry.items".into(),
             ],
         }
     }
@@ -355,60 +372,169 @@ impl Plugin for JosPlugin {
     }
 }
 
+/// Block tag every Jack O'Storage block joins; cables connect to it.
+const NETWORK_TAG: &str = "jos:network";
+const CORE_MIN: f64 = 6.0 / 16.0;
+const CORE_MAX: f64 = 10.0 / 16.0;
+const SIDES: [(&str, ConnectDirection); 6] = [
+    ("north", ConnectDirection::North),
+    ("south", ConnectDirection::South),
+    ("east", ConnectDirection::East),
+    ("west", ConnectDirection::West),
+    ("up", ConnectDirection::Up),
+    ("down", ConnectDirection::Down),
+];
+
+const fn bx(a: [f64; 6]) -> BlockBox {
+    BlockBox { min_x: a[0], min_y: a[1], min_z: a[2], max_x: a[3], max_y: a[4], max_z: a[5] }
+}
+
+/// RS2 `CableShapes`: 4/16 core plus one arm per connected side.
+fn cable_arm(side: &str) -> [f64; 6] {
+    let (l, h) = (CORE_MIN, CORE_MAX);
+    match side {
+        "north" => [l, l, 0.0, h, h, l],
+        "south" => [l, l, h, h, h, 1.0],
+        "east" => [h, l, l, 1.0, h, h],
+        "west" => [0.0, l, l, l, h, h],
+        "up" => [l, h, l, h, 1.0, h],
+        _ => [l, 0.0, l, h, l, h],
+    }
+}
+
+/// Block definition with RS2 `BlockProperties` values: machines strength 2.0/6.0 stone sound,
+/// cables 0.35/0.35 glass sound.
+fn block_definition(b: &BlockDef) -> BlockDefinition {
+    let cable = b.fallback == Fallback::Cable;
+    let mut def = BlockDefinition {
+        key: b.name.into(),
+        properties: vec![],
+        default_state: vec![],
+        hardness: if cable { 0.35 } else { 2.0 },
+        blast_resistance: if cable { 0.35 } else { 6.0 },
+        requires_correct_tool: false,
+        sound_type: if cable { "glass" } else { "stone" }.into(),
+        luminance: 0,
+        can_occlude: !cable,
+        replaceable: false,
+        map_color: 0,
+        collision_shape: BlockShape::FullCube,
+        selection_shape: BlockShape::FullCube,
+        shape_parts: vec![],
+        connect_rules: vec![],
+        drops: BlockDrops::Nothing,
+        tags: vec!["minecraft:mineable/pickaxe".into()],
+    };
+    if cable {
+        def.properties = SIDES
+            .iter()
+            .map(|(name, _)| BlockProperty { name: (*name).into(), kind: PropertyKind::Boolean })
+            .collect();
+        def.default_state = SIDES
+            .iter()
+            .map(|(name, _)| PropertyValue { name: (*name).into(), value: "false".into() })
+            .collect();
+        def.connect_rules = SIDES
+            .iter()
+            .map(|(name, dir)| ConnectRule {
+                property: (*name).into(),
+                direction: *dir,
+                target: ConnectTarget::Tag(NETWORK_TAG.into()),
+            })
+            .collect();
+        let core = BlockShape::Boxes(vec![bx([CORE_MIN, CORE_MIN, CORE_MIN, CORE_MAX, CORE_MAX, CORE_MAX])]);
+        def.collision_shape = core.clone();
+        def.selection_shape = core;
+        def.shape_parts = SIDES
+            .iter()
+            .map(|(name, _)| ShapePart {
+                when: vec![PropertyValue { name: (*name).into(), value: "true".into() }],
+                boxes: vec![bx(cable_arm(name))],
+            })
+            .collect();
+    }
+    def
+}
+
+/// Default state of a block: the state whose properties all equal the default values.
+fn default_state(def: &BlockDefinition, base: u32) -> u32 {
+    // Boolean properties list `true` first; the first property is the most significant.
+    let mut index = 0u32;
+    for property in &def.properties {
+        let value = def
+            .default_state
+            .iter()
+            .find(|v| v.name == property.name)
+            .map_or("true", |v| v.value.as_str());
+        index = index * 2 + u32::from(value == "false");
+    }
+    base + index
+}
+
 fn register_content() -> Result<()> {
+    let mut defs = Vec::new();
+    for b in content::BLOCKS {
+        let def = block_definition(b);
+        block_content::register_block(&def).map_err(|e| format!("block {}: {e}", b.name))?;
+        plugin_block_entity::register_type(b.be_type, b.ticking)
+            .map_err(|e| format!("be {}: {e}", b.be_type))?;
+        defs.push((b, def));
+    }
+    let members: Vec<String> = content::BLOCKS.iter().map(|b| b.name.to_string()).collect();
+    block_content::register_block_tag(NETWORK_TAG, &members)
+        .map_err(|e| format!("tag {NETWORK_TAG}: {e}"))?;
+    for i in content::ITEMS {
+        item_content::register_item(&ItemDefinition {
+            key: i.name.into(),
+            components: vec![],
+            max_stack_size: i.disk.then_some(1),
+        })
+        .map_err(|e| format!("item {}: {e}", i.name))?;
+    }
+    for b in content::BLOCKS {
+        item_content::register_item(&ItemDefinition {
+            key: b.name.into(),
+            components: vec![],
+            max_stack_size: None,
+        })
+        .map_err(|e| format!("block-item {}: {e}", b.name))?;
+        block_content::set_block_item(b.name, b.name)
+            .map_err(|e| format!("block-item link {}: {e}", b.name))?;
+    }
+    let entries = block_content::get_registered_blocks();
     STATE.with(|s| {
         let mut st = s.borrow_mut();
-        for b in content::BLOCKS {
-            let kind = match b.fallback {
-                Fallback::FullBlock => FallbackKind::FullBlock,
-                Fallback::Cable => FallbackKind::Cable,
-            };
-            let states =
-                block_registry::register_block(b.name, &[Vec::<(String, String)>::new()], kind)
-                    .map_err(|e| format!("block {}: {e}", b.name))?;
-            let state = states
-                .into_iter()
-                .next()
-                .ok_or_else(|| format!("no state for {}", b.name))?;
-            plugin_block_entity::register_type(b.be_type, b.ticking)
-                .map_err(|e| format!("be {}: {e}", b.be_type))?;
+        for (b, def) in &defs {
+            let entry = entries
+                .iter()
+                .find(|e| e.key == b.name)
+                .ok_or_else(|| format!("{} missing after registration", b.name))?;
+            let id = default_state(def, entry.base_state_id) as u16;
+            st.blocks.insert(
+                b.name.to_string(),
+                JosBlock { id, base: entry.base_state_id as u16, count: entry.state_count as u16 },
+            );
             st.registry.blocks.push(RegistryBlock {
-                id: state.id,
-                fallback_id: state.fallback_id,
-                name: state.name.clone(),
-                properties: state.properties.clone(),
+                id,
+                fallback_id: id,
+                name: b.name.to_string(),
+                properties: vec![],
             });
-            st.blocks.insert(b.name.to_string(), state);
         }
-        for i in content::ITEMS {
-            let item = item_registry::register_item(i.name, i.vanilla_base, Some(i.item_model))
-                .map_err(|e| format!("item {}: {e}", i.name))?;
+        for name in content::ITEMS.iter().map(|i| i.name).chain(content::BLOCKS.iter().map(|b| b.name)) {
             st.registry.items.push(RegistryItem {
-                name: item.name.clone(),
-                vanilla_base: item.vanilla_base.clone(),
-                item_model: item.item_model.clone(),
+                name: name.to_string(),
+                vanilla_base: name.to_string(),
+                item_model: name.to_string(),
             });
-            st.items.insert(i.name.to_string(), item);
-        }
-        for b in content::BLOCKS {
-            if st.items.contains_key(b.name) {
-                continue;
-            }
-            let item = item_registry::register_item(b.name, b.vanilla_item, Some(b.name))
-                .map_err(|e| format!("block-item {}: {e}", b.name))?;
-            st.registry.items.push(RegistryItem {
-                name: item.name.clone(),
-                vanilla_base: item.vanilla_base.clone(),
-                item_model: item.item_model.clone(),
-            });
-            st.items.insert(b.name.to_string(), item);
         }
         st.registry.translations = vec![protocol::RegistryLocale {
             locale: "en_us".into(),
             entries: content::translation_entries_en_us(),
         }];
-        Ok(())
-    })
+        Ok::<(), String>(())
+    })?;
+    Ok(())
 }
 
 async fn build_pack() -> Result<()> {
@@ -761,7 +887,7 @@ impl EventHandler<BlockPlaceEvent> for OnPlace {
         let key = PosKey::new(&ev.target_world, pos);
         let already = STATE.with(|s| s.borrow().machines.contains_key(&key));
         if already {
-            // Vanilla BlockItem would overwrite the plugin overlay with the fallback.
+            // Already a machine here.
             let _ = event.update(|e| e.cancelled = true);
             return;
         }
@@ -774,7 +900,7 @@ impl EventHandler<BlockPlaceEvent> for OnPlace {
             z = pos.z,
             "jos placed"
         );
-        // Do not cancel: reverting the vanilla fallback also clears the plugin overlay.
+        // Do not cancel: the real block item places the plugin block (cable connections included).
     }
 }
 
@@ -799,7 +925,8 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
                 return;
             }
         }
-        let Some(def) = held_block(&ev.player).await else {
+        // Real block items: vanilla placement fires BlockPlaceEvent (OnPlace).
+        if held_block(&ev.player).await.is_none() {
             if let Some(hand) = ev.player.get_inventory().get_main_hand() {
                 let id = plugin_item_id(&hand).await;
                 if content::is_jos_id(&id) {
@@ -807,37 +934,7 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
                     let _ = event.update(|e| e.cancelled = true);
                 }
             }
-            return;
-        };
-        let dest = if let Some(hit) = ev.player.ray_trace_block(6.0, false) {
-            offset_face(hit.pos, hit.face)
-        } else {
-            pos
-        };
-        let dest_key = PosKey::new(&ev.target_world, dest);
-        if STATE.with(|s| s.borrow().machines.contains_key(&dest_key)) {
-            let _ = event.update(|e| e.cancelled = true);
-            return;
         }
-        place_machine(&ev.target_world, dest, def).await;
-        consume_one(&ev.player).await;
-        let cap = STATE.with(|s| content::energy_capacity(def.path, &s.borrow().config));
-        if let Ok(ev) = event.get() {
-            let _ = energy::set_storage(ev.target_world, dest, cap.get(), cap.get(), cap.get());
-        }
-        if def.path == "controller"
-            && let Ok(ev) = event.get()
-        {
-            let _ = energy::insert(ev.target_world, dest, cap.get());
-        }
-        tracing::info!(
-            path = def.path,
-            x = dest.x,
-            y = dest.y,
-            z = dest.z,
-            "jos placed"
-        );
-        let _ = event.update(|e| e.cancelled = true);
     }
 }
 
@@ -1014,18 +1111,22 @@ async fn consume_one(player: &Player) {
 }
 
 async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
-    let (state_id, config) = STATE.with(|s| {
+    let (block, config) = STATE.with(|s| {
         let st = s.borrow();
-        let id = st.blocks.get(def.name).map(|b| b.id).unwrap_or(0);
-        (id, st.config.clone())
+        (st.blocks.get(def.name).copied(), st.config.clone())
     });
-    world
-        .set_block_state(
-            pos,
-            state_id,
-            BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE,
-        )
-        .await;
+    let state_id = block.map_or(0, |b| b.id);
+    // Vanilla placement (real block item) sets the state itself, with cable connections.
+    let current = world.get_block_state_id(pos);
+    if !block.is_some_and(|b| b.contains(current)) {
+        world
+            .set_block_state(
+                pos,
+                state_id,
+                BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE,
+            )
+            .await;
+    }
     let _ = world.set_plugin_block_entity(pos, def.be_type);
     let usage = content::usage_for(def.path, &config);
     let (composite, storage) = storage_for(def.path, &config);
@@ -1174,8 +1275,8 @@ async fn maybe_restore(world: &World, pos: BlockPos, type_name: &str) {
     let Some(def) = content::block_by_name(type_name) else {
         return;
     };
-    let expected = STATE.with(|s| s.borrow().blocks.get(def.name).map(|b| b.id));
-    if expected != Some(logical) {
+    let expected = STATE.with(|s| s.borrow().blocks.get(def.name).copied());
+    if !expected.is_some_and(|b| b.contains(logical)) {
         return;
     }
     let json = world

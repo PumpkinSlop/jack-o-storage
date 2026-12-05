@@ -1,0 +1,8 @@
+{
+ "parent": "jos:block/external_storage/base",
+ "textures": {
+  "cable": "jos:block/cable/light_blue",
+  "border": "jos:block/cable/part_border",
+  "particle": "jos:block/cable/light_blue"
+ }
+}

@@ -1,0 +1,12 @@
+{
+ "parent": "minecraft:block/cube",
+ "textures": {
+  "particle": "jos:block/destructor/front",
+  "north": "jos:block/destructor/front",
+  "south": "jos:block/side",
+  "east": "jos:block/side",
+  "west": "jos:block/side",
+  "up": "jos:block/side",
+  "down": "jos:block/bottom"
+ }
+}

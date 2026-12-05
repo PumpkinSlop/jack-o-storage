@@ -1,0 +1,12 @@
+{
+ "parent": "minecraft:block/cube",
+ "textures": {
+  "particle": "jos:block/crafting_grid/front",
+  "north": "jos:block/crafting_grid/front",
+  "south": "jos:block/crafting_grid/back",
+  "east": "jos:block/crafting_grid/right",
+  "west": "jos:block/crafting_grid/left",
+  "up": "jos:block/crafting_grid/top",
+  "down": "jos:block/bottom"
+ }
+}

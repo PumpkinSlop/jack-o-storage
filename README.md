@@ -113,3 +113,15 @@ See [docs/PLAYTEST.md](docs/PLAYTEST.md).
 ## License
 
 MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Logic derived from Refined Storage 2, Copyright (c) 2020–2026 Refined Mods.
+
+## Real blocks and art (PumpkinSlop companion v2)
+
+Since the v2 port, every Jack O'Storage block and item is a real plugin-registered block/item
+(`block-content` / `item-content`, API rev `d83d716dd`), not a note-block/chorus stand-in. Players
+need the PumpkinSlop companion 0.3.0+. Machines use RS2 `BlockProperties` (strength 2.0/6.0, stone
+sound); cables 0.35/0.35, glass sound, RS2 `CableShapes` hitboxes (core + arm per connection) and
+connect to any block in `#jos:network`.
+
+Block and item models/textures in `crates/jos-pumpkin/pack/` come from Refined Storage 2 (MIT,
+Copyright (c) Refined Mods; `pack/LICENSE-RS2.md`, `pack/CREDITS.txt`) with the namespace changed to
+`jos`. Regenerate with `tools/import_rs2_assets.py <refinedstorage2 checkout>`.
