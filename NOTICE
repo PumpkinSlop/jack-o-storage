@@ -34,3 +34,6 @@ HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
 WHETHER IN ANY ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
+
+Block and item models and textures in crates/jos-pumpkin/pack/ are taken from
+Refined Storage 2 (same MIT license and copyright as above), namespace renamed to "jos".

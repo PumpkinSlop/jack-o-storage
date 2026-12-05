@@ -1,0 +1,7 @@
+{
+ "parent": "jos:block/cable/extension/base",
+ "textures": {
+  "cable": "jos:block/cable/light_blue",
+  "particle": "jos:block/cable/light_blue"
+ }
+}

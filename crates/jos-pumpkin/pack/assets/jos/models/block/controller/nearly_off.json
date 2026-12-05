@@ -1,0 +1,9 @@
+{
+  "parent": "jos:block/controller/nearly",
+  "textures": {
+    "particle": "jos:block/controller/off",
+    "all": "jos:block/controller/on",
+    "cutout_gray": "jos:block/controller/cutouts/nearly_off",
+    "cutout": "jos:block/controller/cutouts/nearly_off_gray"
+  }
+}

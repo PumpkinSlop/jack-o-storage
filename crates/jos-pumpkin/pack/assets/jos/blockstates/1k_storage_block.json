@@ -1,0 +1,7 @@
+{
+ "variants": {
+  "": {
+   "model": "jos:block/jos/1k_storage_block"
+  }
+ }
+}

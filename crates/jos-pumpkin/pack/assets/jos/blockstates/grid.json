@@ -1,0 +1,7 @@
+{
+ "variants": {
+  "": {
+   "model": "jos:block/jos/grid"
+  }
+ }
+}

@@ -1,0 +1,12 @@
+{
+ "parent": "minecraft:block/cube",
+ "textures": {
+  "particle": "jos:block/storage_monitor/front",
+  "north": "jos:block/storage_monitor/front",
+  "south": "jos:block/storage_monitor/back",
+  "east": "jos:block/storage_monitor/right",
+  "west": "jos:block/storage_monitor/left",
+  "up": "jos:block/storage_monitor/top",
+  "down": "jos:block/bottom"
+ }
+}
