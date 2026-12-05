@@ -1,7 +1,62 @@
 {
- "variants": {
-  "": {
-   "model": "jos:block/jos/constructor"
+ "multipart": [
+  {
+   "apply": {
+    "model": "jos:block/jos/cable_core"
+   }
+  },
+  {
+   "when": {
+    "facing": "north"
+   },
+   "apply": {
+    "model": "jos:block/jos/constructor"
+   }
+  },
+  {
+   "when": {
+    "facing": "east"
+   },
+   "apply": {
+    "model": "jos:block/jos/constructor",
+    "y": 90
+   }
+  },
+  {
+   "when": {
+    "facing": "south"
+   },
+   "apply": {
+    "model": "jos:block/jos/constructor",
+    "y": 180
+   }
+  },
+  {
+   "when": {
+    "facing": "west"
+   },
+   "apply": {
+    "model": "jos:block/jos/constructor",
+    "y": 270
+   }
+  },
+  {
+   "when": {
+    "facing": "up"
+   },
+   "apply": {
+    "model": "jos:block/jos/constructor",
+    "x": 270
+   }
+  },
+  {
+   "when": {
+    "facing": "down"
+   },
+   "apply": {
+    "model": "jos:block/jos/constructor",
+    "x": 90
+   }
   }
- }
+ ]
 }

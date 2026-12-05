@@ -1,7 +1,19 @@
 {
  "variants": {
-  "": {
+  "facing=north": {
    "model": "jos:block/jos/disk_interface"
+  },
+  "facing=south": {
+   "model": "jos:block/jos/disk_interface",
+   "y": 180
+  },
+  "facing=east": {
+   "model": "jos:block/jos/disk_interface",
+   "y": 90
+  },
+  "facing=west": {
+   "model": "jos:block/jos/disk_interface",
+   "y": 270
   }
  }
 }

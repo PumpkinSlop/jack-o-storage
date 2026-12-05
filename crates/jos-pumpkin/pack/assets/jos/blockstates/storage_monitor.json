@@ -1,7 +1,19 @@
 {
  "variants": {
-  "": {
+  "facing=north": {
    "model": "jos:block/jos/storage_monitor"
+  },
+  "facing=south": {
+   "model": "jos:block/jos/storage_monitor",
+   "y": 180
+  },
+  "facing=east": {
+   "model": "jos:block/jos/storage_monitor",
+   "y": 90
+  },
+  "facing=west": {
+   "model": "jos:block/jos/storage_monitor",
+   "y": 270
   }
  }
 }

@@ -1,7 +1,62 @@
 {
- "variants": {
-  "": {
-   "model": "jos:block/jos/destructor"
+ "multipart": [
+  {
+   "apply": {
+    "model": "jos:block/jos/cable_core"
+   }
+  },
+  {
+   "when": {
+    "facing": "north"
+   },
+   "apply": {
+    "model": "jos:block/jos/destructor"
+   }
+  },
+  {
+   "when": {
+    "facing": "east"
+   },
+   "apply": {
+    "model": "jos:block/jos/destructor",
+    "y": 90
+   }
+  },
+  {
+   "when": {
+    "facing": "south"
+   },
+   "apply": {
+    "model": "jos:block/jos/destructor",
+    "y": 180
+   }
+  },
+  {
+   "when": {
+    "facing": "west"
+   },
+   "apply": {
+    "model": "jos:block/jos/destructor",
+    "y": 270
+   }
+  },
+  {
+   "when": {
+    "facing": "up"
+   },
+   "apply": {
+    "model": "jos:block/jos/destructor",
+    "x": 270
+   }
+  },
+  {
+   "when": {
+    "facing": "down"
+   },
+   "apply": {
+    "model": "jos:block/jos/destructor",
+    "x": 90
+   }
   }
- }
+ ]
 }
