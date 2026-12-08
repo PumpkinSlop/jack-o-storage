@@ -1794,6 +1794,25 @@ fn container_inv(be: BlockEntityType) -> Option<Inventory> {
     }
 }
 
+fn has_network(key: &PosKey) -> bool {
+    STATE.with(|s| {
+        s.borrow()
+            .machines
+            .get(key)
+            .is_some_and(|m| m.container.borrow().node.network().is_some())
+    })
+}
+
+/// Action-bar hint when an insert stored nothing: no network, or nowhere to put it.
+async fn hint_insert_failed(player: &Player, pos: &PosKey) {
+    let msg = if has_network(pos) {
+        "Storage full, or no disk: put a Storage Disk in a Disk Drive on this network"
+    } else {
+        "No network: connect this block to a Controller with Cable"
+    };
+    player.send_system_message(TextComponent::text(msg), true);
+}
+
 fn take_from_network_insert(key: &PosKey, name: &str, amount: i64) -> i64 {
     let Some(amount) = transfer_amount(amount) else {
         return 0;
@@ -1963,6 +1982,9 @@ async fn open_gui(player: &Player, pos: PosKey, path: &str) {
             .retain(|k, _| !(k.high == id.high && k.low == id.low));
     });
     let screen_id = player.open_gui(gui).await;
+    if kind != SessionKind::DiskDrive && !has_network(&pos) {
+        hint_insert_failed(player, &pos).await;
+    }
     STATE.with(|s| {
         s.borrow_mut().sessions.insert(
             SessionKey {
@@ -2063,6 +2085,9 @@ async fn handle_click(
                 let name = plugin_item_id(&item).await;
                 let inserted = take_from_network_insert(&pos, &name, amount);
                 tracing::info!(resource = %name, amount, inserted, "jos grid insert");
+                if inserted <= 0 {
+                    hint_insert_failed(player, &pos).await;
+                }
                 let remain = amount - inserted;
                 if remain <= 0 {
                     inv.set_cursor_item(None).await;
@@ -2176,6 +2201,9 @@ async fn shift_from_player(
             if let Some(amount) = transfer_amount(count) {
                 let inserted = take_from_network_insert(pos, &name, amount);
                 tracing::info!(resource = %name, amount, inserted, "jos grid insert (shift)");
+                if inserted <= 0 {
+                    hint_insert_failed(player, pos).await;
+                }
                 let remain = amount - inserted;
                 if remain <= 0 {
                     contents[storage_index] = None;
