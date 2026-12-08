@@ -1099,7 +1099,8 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
         };
         let key = PosKey::new(&ev.target_world, pos);
         let mut path = STATE.with(|s| s.borrow().machines.get(&key).map(|m| m.path));
-        if path.is_none() && def_at(&ev.target_world, pos).is_some() {
+        if def_at(&ev.target_world, pos).is_some() {
+            // Also when this block is already live: its cables may not be (they never tick).
             restore_around(&ev.target_world, pos).await;
             path = STATE.with(|s| s.borrow().machines.get(&key).map(|m| m.path));
         }
@@ -1195,7 +1196,12 @@ impl EventHandler<PluginBlockEntityTickEvent> for OnTick {
             return;
         };
         let key = PosKey::new(&ev.target_world, ev.position);
+        let existed = STATE.with(|s| s.borrow().machines.contains_key(&key));
         maybe_restore(&ev.target_world, ev.position, &ev.type_name).await;
+        if !existed && STATE.with(|s| s.borrow().machines.contains_key(&key)) {
+            // Cables never tick, so bring back the blocks connected to this one.
+            restore_around(&ev.target_world, ev.position).await;
+        }
         tick_machine(&event, &key).await;
     }
 }
@@ -1421,27 +1427,6 @@ fn relink(_world: &World) {
                 machines: &st.machines,
             };
             st.builder.initialize(&c, &conns);
-        }
-    });
-    refresh_drive_sources();
-}
-
-/// A drive restored with disks gets its sources before the network exists, so the network
-/// root never sees them. Re-adding each source after the link makes the root pick them up.
-fn refresh_drive_sources() {
-    STATE.with(|s| {
-        let mut st = s.borrow_mut();
-        for m in st.machines.values_mut() {
-            if m.container.borrow().node.network().is_none() {
-                continue;
-            }
-            let Some(comp) = &mut m.composite else {
-                continue;
-            };
-            for d in m.disks.iter().flatten() {
-                comp.remove_source(&d.handle);
-                comp.add_source(d.handle.clone());
-            }
         }
     });
 }
