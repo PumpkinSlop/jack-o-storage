@@ -2311,12 +2311,19 @@ async fn handle_click(
                     return;
                 };
                 let name = plugin_item_id(&item).await;
+                // RS2: left click inserts the whole held stack, right click one item.
+                let amount = if matches!(click, ClickType::Right) {
+                    1
+                } else {
+                    amount
+                };
                 let inserted = take_from_network_insert(&pos, &name, amount);
                 tracing::info!(resource = %name, amount, inserted, "jos grid insert");
                 if inserted <= 0 {
                     hint_insert_failed(player, &pos).await;
                 }
-                let remain = amount - inserted;
+                // Keep the rest of the held stack on the cursor (right click inserts only one).
+                let remain = cursor_count - inserted.max(0);
                 if remain <= 0 {
                     inv.set_cursor_item(None).await;
                 } else {
