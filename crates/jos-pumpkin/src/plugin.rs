@@ -1063,11 +1063,10 @@ impl EventHandler<BlockPlaceEvent> for OnPlace {
             let _ = event.update(|e| e.cancelled = true);
             return;
         }
-        for n in key.neighbors() {
-            restore_around(&ev.target_world, n.pos()).await;
-        }
         place_machine(&ev.target_world, pos, def).await;
         prime_energy_from_place(&event, pos, def);
+        // Bring back any not-yet-restored neighbours (after a restart) so they join.
+        restore_around(&ev.target_world, pos).await;
         let pid = ev.player.get_id();
         STATE.with(|s| {
             s.borrow_mut().recent_places.insert(
