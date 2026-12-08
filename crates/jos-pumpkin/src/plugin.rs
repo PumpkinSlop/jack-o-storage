@@ -81,6 +81,8 @@ struct PluginState {
     machines: HashMap<PosKey, Machine>,
     sessions: HashMap<SessionKey, Session>,
     companions: HashSet<(u64, u64)>,
+    /// Players whose client draws the native storage screens (CAP_STORAGE).
+    storage_ui: HashSet<(u64, u64)>,
     /// Last GUI open per player: (pos, when). Dedupes the per-hand / held-click repeats.
     recent_opens: HashMap<(u64, u64), (PosKey, std::time::Instant)>,
     /// Last machine placed per player: (pos, when). Suppresses the auto-open on place.
@@ -104,6 +106,7 @@ impl PluginState {
             machines: HashMap::new(),
             sessions: HashMap::new(),
             companions: HashSet::new(),
+            storage_ui: HashSet::new(),
             recent_opens: HashMap::new(),
             recent_places: HashMap::new(),
         }
@@ -977,6 +980,10 @@ impl EventHandler<PlayerCustomPayloadEvent> for OnPayload {
             tracing::debug!(channel = %ev.channel, "jos custom payload ignored");
             return;
         }
+        if let Some(action) = protocol::decode_storage_action(&ev.data) {
+            handle_storage_action(&ev.player, action).await;
+            return;
+        }
         let Some(hello) = protocol::decode_hello(&ev.data) else {
             tracing::info!(
                 channel = %ev.channel,
@@ -999,7 +1006,13 @@ impl EventHandler<PlayerCustomPayloadEvent> for OnPayload {
         );
         let id = ev.player.get_id();
         STATE.with(|s| {
-            s.borrow_mut().companions.insert((id.high, id.low));
+            let mut st = s.borrow_mut();
+            st.companions.insert((id.high, id.low));
+            if hello.capabilities & protocol::CAP_STORAGE != 0 {
+                st.storage_ui.insert((id.high, id.low));
+            } else {
+                st.storage_ui.remove(&(id.high, id.low));
+            }
         });
         ev.player.set_sees_plugin_block_ids(true);
         tracing::info!("jos set-sees-plugin-block-ids(true)");
@@ -1257,6 +1270,7 @@ impl EventHandler<InventoryClickEvent> for OnClick {
                 s.borrow_mut().sessions.insert(key, session);
             });
             let _ = event.update(|e| e.cancelled = true);
+            send_storage_view(&ev.player, ev.screen_id).await;
             return;
         }
         // Inventory WIT only. Never open_gui/close_screen here: this handler is
@@ -1276,6 +1290,7 @@ impl EventHandler<InventoryClickEvent> for OnClick {
             s.borrow_mut().sessions.insert(key, session);
         });
         let _ = event.update(|e| e.cancelled = true);
+        send_storage_view(&ev.player, ev.screen_id).await;
     }
 }
 
@@ -2009,6 +2024,7 @@ async fn open_gui(player: &Player, pos: PosKey, path: &str) {
             Session { pos, kind, inv },
         );
     });
+    send_storage_view(player, screen_id).await;
     tracing::info!(path, screen_id, "jos gui open");
 }
 
@@ -2493,5 +2509,271 @@ mod tests {
             &serde_json::json!([{"item": "minecraft:stone", "amount": 2}]),
         );
         assert_eq!(h.borrow().get_stored(), 5);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Native storage screens (companion clients with CAP_STORAGE).
+//
+// The chest menu stays the real container: vanilla clients use it as before, and the
+// companion client draws its own screen over the same menu (player inventory and cursor
+// keep their vanilla sync). The client gets the full item list here, with no 54-type cap,
+// and sends storage actions for clicks in its item view.
+// ---------------------------------------------------------------------------
+
+fn session_key(player: &Player, screen_id: u8) -> SessionKey {
+    let id = player.get_id();
+    SessionKey {
+        high: id.high,
+        low: id.low,
+        screen: screen_id,
+    }
+}
+
+fn session_for(player: &Player, screen_id: u8) -> Option<(PosKey, SessionKind)> {
+    let key = session_key(player, screen_id);
+    STATE.with(|s| {
+        s.borrow()
+            .sessions
+            .get(&key)
+            .map(|x| (x.pos.clone(), x.kind))
+    })
+}
+
+fn namespaced(name: &str) -> String {
+    if name.contains(':') {
+        name.to_string()
+    } else {
+        format!("minecraft:{name}")
+    }
+}
+
+/// Used and capacity over every disk reachable from `key` (its network, else its own disks).
+fn storage_totals(key: &PosKey) -> (i64, i64, bool) {
+    STATE.with(|s| {
+        let st = s.borrow();
+        let Some(m) = st.machines.get(key) else {
+            return (0, 0, false);
+        };
+        let net = m.container.borrow().node.network();
+        let mut used = 0i64;
+        let mut cap = 0i64;
+        let mut any = false;
+        for other in st.machines.values() {
+            let same = match (&net, other.container.borrow().node.network()) {
+                (Some(a), Some(b)) => a.same(&b),
+                (None, _) => std::ptr::eq(other, m),
+                _ => false,
+            };
+            if !same {
+                continue;
+            }
+            for d in other.disks.iter().flatten() {
+                any = true;
+                let h = d.handle.borrow();
+                used += h.get_stored();
+                cap += h.capacity().unwrap_or(0);
+            }
+        }
+        (used, cap, any)
+    })
+}
+
+fn drive_disks(key: &PosKey) -> Vec<protocol::ViewDisk> {
+    STATE.with(|s| {
+        let st = s.borrow();
+        let Some(m) = st.machines.get(key) else {
+            return Vec::new();
+        };
+        m.disks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| {
+                d.as_ref().map(|d| {
+                    let h = d.handle.borrow();
+                    protocol::ViewDisk {
+                        slot: i as u8,
+                        used: h.get_stored(),
+                        capacity: h.capacity().unwrap_or(0),
+                    }
+                })
+            })
+            .collect()
+    })
+}
+
+async fn send_storage_view(player: &Player, screen_id: u8) {
+    let id = player.get_id();
+    let enabled = STATE.with(|s| s.borrow().storage_ui.contains(&(id.high, id.low)));
+    if !enabled {
+        return;
+    }
+    let Some((pos, kind)) = session_for(player, screen_id) else {
+        return;
+    };
+    let (used, capacity, any) = storage_totals(&pos);
+    let view = match kind {
+        SessionKind::DiskDrive => protocol::StorageView {
+            container_id: u32::from(screen_id),
+            kind: protocol::VIEW_DRIVE,
+            connected: has_network(&pos),
+            used,
+            capacity,
+            entries: Vec::new(),
+            disks: drive_disks(&pos),
+        },
+        SessionKind::Grid | SessionKind::Crafting => protocol::StorageView {
+            container_id: u32::from(screen_id),
+            kind: if kind == SessionKind::Grid {
+                protocol::VIEW_GRID
+            } else {
+                protocol::VIEW_CRAFTING
+            },
+            connected: has_network(&pos) && any,
+            used,
+            capacity,
+            entries: network_items(&pos)
+                .into_iter()
+                .filter(|(_, a)| *a > 0)
+                .map(|(item, amount)| protocol::ViewEntry {
+                    item: namespaced(&item),
+                    amount,
+                })
+                .collect(),
+            disks: Vec::new(),
+        },
+    };
+    if let Some(java) = player.as_java() {
+        java.send_custom_payload(
+            protocol::CHANNEL_S2C.to_string(),
+            protocol::encode_storage_view(&view),
+        )
+        .await;
+    }
+}
+
+/// How many to take for an extract click, RS style: left = up to a stack,
+/// right = half a stack (rounded up), shift = up to a stack into the inventory.
+fn extract_amount(stored: i64, max_stack: i64, button: u8) -> i64 {
+    let stack = stored.min(max_stack.max(1));
+    if button == 1 {
+        (stack + 1) / 2
+    } else {
+        stack
+    }
+}
+
+async fn handle_storage_action(player: &Player, a: protocol::StorageAction) {
+    let Ok(screen_id) = u8::try_from(a.container_id) else {
+        return;
+    };
+    let Some((pos, kind)) = session_for(player, screen_id) else {
+        tracing::debug!(container = a.container_id, "jos storage action without session");
+        return;
+    };
+    if kind == SessionKind::DiskDrive {
+        return;
+    }
+    let inv = player.get_inventory();
+    let cursor = non_empty(inv.get_cursor_item()).await;
+    match a.action {
+        protocol::ACTION_INSERT => {
+            let Some(item) = cursor else {
+                return;
+            };
+            let name = plugin_item_id(&item).await;
+            let count = i64::from(item.get_count().await);
+            let want = if a.button == 1 { 1 } else { count };
+            let inserted = take_from_network_insert(&pos, &name, want);
+            tracing::info!(resource = %name, want, inserted, "jos view insert");
+            if inserted <= 0 {
+                hint_insert_failed(player, &pos).await;
+            }
+            let remain = count - inserted.max(0);
+            if remain <= 0 {
+                inv.set_cursor_item(None).await;
+            } else {
+                item.set_count(remain as u8).await;
+                inv.set_cursor_item(Some(item)).await;
+            }
+        }
+        protocol::ACTION_EXTRACT => {
+            let name = a.item.strip_prefix("minecraft:").unwrap_or(&a.item).to_string();
+            let stored = network_items(&pos)
+                .into_iter()
+                .find(|(n, _)| *n == name || namespaced(n) == a.item)
+                .map(|(n, amt)| (n, amt));
+            let Some((name, stored)) = stored else {
+                send_storage_view(player, screen_id).await;
+                return;
+            };
+            let probe = named_stack(&name, 1).await;
+            let max_stack = i64::from(probe.get_max_count().await);
+            if a.shift {
+                let take = extract_amount(stored, max_stack, 0);
+                let got = extract_from_network(&pos, &name, take);
+                if got > 0 {
+                    let leftover = inv.give_item(named_stack(&name, got as u8).await, false).await;
+                    if let Some(rest) = leftover {
+                        let back = i64::from(rest.get_count().await);
+                        if back > 0 {
+                            take_from_network_insert(&pos, &name, back);
+                        }
+                    }
+                }
+                tracing::info!(resource = %name, take, got, "jos view extract to inventory");
+            } else {
+                if let Some(held) = cursor {
+                    // Clicking the view with an item inserts it, as in RS2.
+                    let hname = plugin_item_id(&held).await;
+                    let count = i64::from(held.get_count().await);
+                    let want = if a.button == 1 { 1 } else { count };
+                    let inserted = take_from_network_insert(&pos, &hname, want);
+                    let remain = count - inserted.max(0);
+                    if remain <= 0 {
+                        inv.set_cursor_item(None).await;
+                    } else {
+                        held.set_count(remain as u8).await;
+                        inv.set_cursor_item(Some(held)).await;
+                    }
+                } else {
+                    let take = extract_amount(stored, max_stack, a.button);
+                    let got = extract_from_network(&pos, &name, take);
+                    if got > 0 {
+                        inv.set_cursor_item(Some(named_stack(&name, got as u8).await))
+                            .await;
+                    }
+                    tracing::info!(resource = %name, take, got, "jos view extract");
+                }
+            }
+        }
+        _ => return,
+    }
+    persist_network(&player.get_world(), &pos);
+    // Repaint the chest slots too (vanilla view of the same session).
+    let key = session_key(player, screen_id);
+    let session = STATE.with(|s| s.borrow_mut().sessions.remove(&key));
+    if let Some(session) = session {
+        fill_gui(&session.inv, &pos, kind).await;
+        STATE.with(|s| {
+            s.borrow_mut().sessions.insert(key, session);
+        });
+    }
+    inv.sync();
+    send_storage_view(player, screen_id).await;
+}
+
+#[cfg(test)]
+mod storage_ui_tests {
+    use super::extract_amount;
+
+    #[test]
+    fn extract_amounts_follow_rs_semantics() {
+        assert_eq!(extract_amount(1000, 64, 0), 64);
+        assert_eq!(extract_amount(1000, 64, 1), 32);
+        assert_eq!(extract_amount(5, 64, 1), 3);
+        assert_eq!(extract_amount(5, 64, 0), 5);
+        assert_eq!(extract_amount(10, 1, 0), 1);
+        assert_eq!(extract_amount(1, 16, 1), 1);
     }
 }
