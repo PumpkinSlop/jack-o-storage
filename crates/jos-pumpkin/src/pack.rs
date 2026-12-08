@@ -85,9 +85,7 @@ mod tests {
             a.iter()
                 .any(|x| x.path == "assets/jos/textures/item/1k_storage_disk.png")
         );
-        assert!(
-            a.iter().any(|x| x.path == "LICENSE-RS2.md")
-        );
+        assert!(a.iter().any(|x| x.path == "LICENSE-RS2.md"));
         assert!(a.iter().any(|x| x.path == "pack.mcmeta"));
         let meta = a.iter().find(|x| x.path == "pack.mcmeta").unwrap();
         let meta_s = String::from_utf8_lossy(&meta.data);

@@ -15,12 +15,6 @@ use jos_storage::{
     CompositeStorage, CompositeStorageImpl, EmptyActor, ItemStorageDisk, ItemStorageVariant,
     Storage, StorageHandle,
 };
-use pumpkin_plugin_api::host::block_content::{
-    self, BlockBox, BlockDefinition, BlockDrops, BlockProperty, BlockShape, ConnectDirection,
-    ConnectRule, ConnectTarget, PropertyKind, PropertyValue, ShapePart,
-};
-use pumpkin_plugin_api::host::block_placement::{self, PlacementRule, PlacementSource};
-use pumpkin_plugin_api::host::item_content::{self, ItemDefinition};
 use pumpkin_plugin_api::commands::CommandHandler;
 use pumpkin_plugin_api::config_phase;
 use pumpkin_plugin_api::data_components::DataComponent;
@@ -31,10 +25,16 @@ use pumpkin_plugin_api::events::{
     PlayerJoinEvent, PlayerResourcePackStatusEvent, PluginBlockEntityTickEvent,
 };
 use pumpkin_plugin_api::gui::Gui;
+use pumpkin_plugin_api::host::block_content::{
+    self, BlockBox, BlockDefinition, BlockDrops, BlockProperty, BlockShape, ConnectDirection,
+    ConnectRule, ConnectTarget, PropertyKind, PropertyValue, ShapePart,
+};
+use pumpkin_plugin_api::host::block_placement::{self, PlacementRule, PlacementSource};
 use pumpkin_plugin_api::host::command::{
     Command, CommandError, CommandNode, CommandSender, ConsumedArgs,
 };
 use pumpkin_plugin_api::host::event::EventPriority;
+use pumpkin_plugin_api::host::item_content::{self, ItemDefinition};
 use pumpkin_plugin_api::inventory::Inventory;
 use pumpkin_plugin_api::inventory_wit::ContainerFace;
 use pumpkin_plugin_api::item_stack::TypedComponent;
@@ -81,6 +81,10 @@ struct PluginState {
     machines: HashMap<PosKey, Machine>,
     sessions: HashMap<SessionKey, Session>,
     companions: HashSet<(u64, u64)>,
+    /// Last GUI open per player: (pos, when). Dedupes the per-hand / held-click repeats.
+    recent_opens: HashMap<(u64, u64), (PosKey, std::time::Instant)>,
+    /// Last machine placed per player: (pos, when). Suppresses the auto-open on place.
+    recent_places: HashMap<(u64, u64), (PosKey, std::time::Instant)>,
 }
 
 impl PluginState {
@@ -100,6 +104,8 @@ impl PluginState {
             machines: HashMap::new(),
             sessions: HashMap::new(),
             companions: HashSet::new(),
+            recent_opens: HashMap::new(),
+            recent_places: HashMap::new(),
         }
     }
 }
@@ -387,7 +393,14 @@ const SIDES: [(&str, ConnectDirection); 6] = [
 ];
 
 const fn bx(a: [f64; 6]) -> BlockBox {
-    BlockBox { min_x: a[0], min_y: a[1], min_z: a[2], max_x: a[3], max_y: a[4], max_z: a[5] }
+    BlockBox {
+        min_x: a[0],
+        min_y: a[1],
+        min_z: a[2],
+        max_x: a[3],
+        max_y: a[4],
+        max_z: a[5],
+    }
 }
 
 /// RS2 `CableShapes`: 4/16 core plus one arm per connected side.
@@ -433,19 +446,28 @@ fn block_definition(b: &BlockDef) -> BlockDefinition {
         }];
     }
     if ATTACHMENTS.contains(&b.path) {
-        let inset = if matches!(b.path, "constructor" | "destructor") { 2.0 } else { 3.0 };
+        let inset = if matches!(b.path, "constructor" | "destructor") {
+            2.0
+        } else {
+            3.0
+        };
         def.properties = vec![BlockProperty {
             name: "facing".into(),
             kind: PropertyKind::Enumeration(DIRECTIONS.iter().map(|d| (*d).into()).collect()),
         }];
         def.can_occlude = false;
-        let core = BlockShape::Boxes(vec![bx([CORE_MIN, CORE_MIN, CORE_MIN, CORE_MAX, CORE_MAX, CORE_MAX])]);
+        let core = BlockShape::Boxes(vec![bx([
+            CORE_MIN, CORE_MIN, CORE_MIN, CORE_MAX, CORE_MAX, CORE_MAX,
+        ])]);
         def.collision_shape = core.clone();
         def.selection_shape = core;
         def.shape_parts = DIRECTIONS
             .iter()
             .map(|d| ShapePart {
-                when: vec![PropertyValue { name: "facing".into(), value: (*d).into() }],
+                when: vec![PropertyValue {
+                    name: "facing".into(),
+                    value: (*d).into(),
+                }],
                 boxes: vec![bx(attachment_box(d, inset))],
             })
             .collect();
@@ -453,11 +475,17 @@ fn block_definition(b: &BlockDef) -> BlockDefinition {
     if cable {
         def.properties = SIDES
             .iter()
-            .map(|(name, _)| BlockProperty { name: (*name).into(), kind: PropertyKind::Boolean })
+            .map(|(name, _)| BlockProperty {
+                name: (*name).into(),
+                kind: PropertyKind::Boolean,
+            })
             .collect();
         def.default_state = SIDES
             .iter()
-            .map(|(name, _)| PropertyValue { name: (*name).into(), value: "false".into() })
+            .map(|(name, _)| PropertyValue {
+                name: (*name).into(),
+                value: "false".into(),
+            })
             .collect();
         def.connect_rules = SIDES
             .iter()
@@ -467,13 +495,18 @@ fn block_definition(b: &BlockDef) -> BlockDefinition {
                 target: ConnectTarget::Tag(NETWORK_TAG.into()),
             })
             .collect();
-        let core = BlockShape::Boxes(vec![bx([CORE_MIN, CORE_MIN, CORE_MIN, CORE_MAX, CORE_MAX, CORE_MAX])]);
+        let core = BlockShape::Boxes(vec![bx([
+            CORE_MIN, CORE_MIN, CORE_MIN, CORE_MAX, CORE_MAX, CORE_MAX,
+        ])]);
         def.collision_shape = core.clone();
         def.selection_shape = core;
         def.shape_parts = SIDES
             .iter()
             .map(|(name, _)| ShapePart {
-                when: vec![PropertyValue { name: (*name).into(), value: "true".into() }],
+                when: vec![PropertyValue {
+                    name: (*name).into(),
+                    value: "true".into(),
+                }],
                 boxes: vec![bx(cable_arm(name))],
             })
             .collect();
@@ -482,9 +515,21 @@ fn block_definition(b: &BlockDef) -> BlockDefinition {
 }
 
 /// Blocks with a horizontal `facing` (front towards the placer), RS2 `BaseBlock` directional.
-const HORIZONTAL: &[&str] = &["disk_drive", "grid", "crafting_grid", "disk_interface", "storage_monitor"];
+const HORIZONTAL: &[&str] = &[
+    "disk_drive",
+    "grid",
+    "crafting_grid",
+    "disk_interface",
+    "storage_monitor",
+];
 /// Cable attachments: 6-way `facing` = the side the part sits on, cable core in the middle.
-const ATTACHMENTS: &[&str] = &["importer", "exporter", "external_storage", "constructor", "destructor"];
+const ATTACHMENTS: &[&str] = &[
+    "importer",
+    "exporter",
+    "external_storage",
+    "constructor",
+    "destructor",
+];
 const DIRECTIONS: [&str; 6] = ["north", "south", "east", "west", "up", "down"];
 
 /// RS2 attachment box (`from 3,3,0 to 13,13,6`; constructor/destructor 2..14) on `side`.
@@ -590,7 +635,11 @@ fn register_content() -> Result<()> {
             let id = default_state(def, entry.base_state_id) as u16;
             st.blocks.insert(
                 b.name.to_string(),
-                JosBlock { id, base: entry.base_state_id as u16, count: entry.state_count as u16 },
+                JosBlock {
+                    id,
+                    base: entry.base_state_id as u16,
+                    count: entry.state_count as u16,
+                },
             );
             st.registry.blocks.push(RegistryBlock {
                 id,
@@ -599,7 +648,11 @@ fn register_content() -> Result<()> {
                 properties: vec![],
             });
         }
-        for name in content::ITEMS.iter().map(|i| i.name).chain(content::BLOCKS.iter().map(|b| b.name)) {
+        for name in content::ITEMS
+            .iter()
+            .map(|i| i.name)
+            .chain(content::BLOCKS.iter().map(|b| b.name))
+        {
             st.registry.items.push(RegistryItem {
                 name: name.to_string(),
                 vanilla_base: name.to_string(),
@@ -704,13 +757,6 @@ fn offset_face(pos: BlockPos, face: BlockDirection) -> BlockPos {
     }
 }
 
-fn jos_label(name: &str) -> TextComponent {
-    translatable(
-        &content::item_translation_key(name),
-        content::display_name(name),
-    )
-}
-
 fn translatable(key: &str, fallback: &str) -> TextComponent {
     let json = format!(r#"{{"translate":{key:?},"fallback":{fallback:?},"italic":false}}"#);
     TextComponent::from_json(&json).unwrap_or_else(|_| TextComponent::text(fallback))
@@ -725,15 +771,59 @@ async fn jos_stack(name: &str, count: u8) -> ItemStack {
             TypedComponent::StringValue(name.to_string()),
         )
         .await;
+    // The host encodes item_name as {"translate": value}, so pass the key; the
+    // client resolves it from the server pack lang / companion translations.
     let _ = stack
         .set_typed_component(
             DataComponent::ItemName,
-            TypedComponent::StringValue(content::display_name(name).to_string()),
+            TypedComponent::StringValue(content::item_translation_key(name)),
         )
         .await;
-    stack.set_custom_name(Some(jos_label(name))).await;
     stack.set_string("jos", "id", name).await;
     stack
+}
+
+/// Stacks made before the name fix carry item_name = display text (sent as a
+/// bogus translate key) and custom_name = the raw key as plain text. Repairs
+/// them in place; returns true when anything changed.
+async fn repair_name(item: &ItemStack) -> bool {
+    let id = plugin_item_id(item).await;
+    if !content::is_jos_id(&id) {
+        return false;
+    }
+    let key = content::item_translation_key(&id);
+    let mut changed = false;
+    if let Some(name) = item.get_custom_name().await {
+        let text = name.get_text();
+        if text.starts_with("item.jos.") || text.starts_with("block.jos.") || text == key {
+            item.set_custom_name(None).await;
+            changed = true;
+        }
+    }
+    let current = item.get_typed_component(DataComponent::ItemName).await;
+    if !matches!(&current, Some(TypedComponent::StringValue(v)) if *v == key) {
+        let _ = item
+            .set_typed_component(DataComponent::ItemName, TypedComponent::StringValue(key))
+            .await;
+        changed = true;
+    }
+    changed
+}
+
+async fn repair_player_names(player: &Player) -> u32 {
+    let inv = player.get_inventory();
+    let mut items = inv.get_storage_contents();
+    let mut fixed = 0;
+    for item in items.iter_mut().flatten() {
+        if repair_name(item).await {
+            fixed += 1;
+        }
+    }
+    if fixed > 0 {
+        inv.set_storage_contents(items).await;
+        inv.sync();
+    }
+    fixed
 }
 
 async fn plugin_item_id(item: &ItemStack) -> String {
@@ -935,6 +1025,10 @@ impl EventHandler<PlayerJoinEvent> for OnJoin {
         };
         tracing::info!("jos player join; offering pack to vanilla and companion");
         offer_pack(&ev.player, "join").await;
+        let fixed = repair_player_names(&ev.player).await;
+        if fixed > 0 {
+            tracing::info!(fixed, "jos repaired item names");
+        }
     }
 }
 
@@ -971,6 +1065,13 @@ impl EventHandler<BlockPlaceEvent> for OnPlace {
         }
         place_machine(&ev.target_world, pos, def).await;
         prime_energy_from_place(&event, pos, def);
+        let pid = ev.player.get_id();
+        STATE.with(|s| {
+            s.borrow_mut().recent_places.insert(
+                (pid.high, pid.low),
+                (key.clone(), std::time::Instant::now()),
+            );
+        });
         tracing::info!(
             path = def.path,
             x = pos.x,
@@ -998,7 +1099,12 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
         let path = STATE.with(|s| s.borrow().machines.get(&key).map(|m| m.path));
         if let Some(path) = path {
             if matches!(path, "grid" | "crafting_grid" | "disk_drive") && !ev.player.is_sneaking() {
-                open_gui(&ev.player, key, path).await;
+                // Always swallow the interact (vanilla would also try to use the held item),
+                // but open at most once per click: the event fires per hand, held right-click
+                // repeats every 4 ticks, and the click that placed the block lands on it too.
+                if should_open(&ev.player, &key) {
+                    open_gui(&ev.player, key, path).await;
+                }
                 let _ = event.update(|e| e.cancelled = true);
                 return;
             }
@@ -1096,10 +1202,47 @@ impl EventHandler<InventoryClickEvent> for OnClick {
             low: id.low,
             screen: ev.screen_id,
         };
+        let top = STATE.with(|s| s.borrow().sessions.get(&key).map(|x| top_size(x.kind)));
+        let Some(top) = top else {
+            return;
+        };
+        let in_top = ev.slot >= 0 && (ev.slot as u32) < top;
+        let shift = matches!(ev.click_type, ClickType::ShiftLeft | ClickType::ShiftRight);
+        if !in_top {
+            // Player-inventory section. Plain clicks are vanilla (that is how a disk
+            // gets onto the cursor). Shift-click would move into the fake top slots, and
+            // double-click would collect from them, so those are ours.
+            if matches!(ev.click_type, ClickType::DoubleClick) {
+                let _ = event.update(|e| e.cancelled = true);
+                return;
+            }
+            if !shift || ev.slot < 0 {
+                return;
+            }
+        }
         let session = STATE.with(|s| s.borrow_mut().sessions.remove(&key));
         let Some(session) = session else {
             return;
         };
+        // The host reports an empty cursor as an air stack.
+        let cursor = non_empty(ev.cursor).await;
+        let clicked_item = non_empty(ev.clicked_item).await;
+        if !in_top {
+            shift_from_player(
+                &ev.player,
+                &session.inv,
+                &session.pos,
+                session.kind,
+                ev.slot as u32 - top,
+                clicked_item,
+            )
+            .await;
+            STATE.with(|s| {
+                s.borrow_mut().sessions.insert(key, session);
+            });
+            let _ = event.update(|e| e.cancelled = true);
+            return;
+        }
         // Inventory WIT only. Never open_gui/close_screen here: this handler is
         // High+blocking, and a nested screen close traps the store
         // (LegacySyncReentry) the same way OnClose used to.
@@ -1110,7 +1253,7 @@ impl EventHandler<InventoryClickEvent> for OnClick {
             session.kind,
             ev.slot,
             ev.click_type,
-            ev.cursor,
+            cursor,
         )
         .await;
         STATE.with(|s| {
@@ -1201,7 +1344,9 @@ async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
             .set_block_state(
                 pos,
                 state_id,
-                BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE,
+                BlockFlags::NOTIFY_NEIGHBORS
+                    | BlockFlags::NOTIFY_LISTENERS
+                    | BlockFlags::FORCE_STATE,
             )
             .await;
     }
@@ -1687,6 +1832,40 @@ async fn drop_disks(world: &World, pos: BlockPos, machine: &Machine) {
     }
 }
 
+const OPEN_DEDUPE: std::time::Duration = std::time::Duration::from_millis(600);
+const PLACE_COOLDOWN: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// False for repeat interacts on the same block (other hand, held click) and for
+/// the interact right after this player placed the block.
+fn should_open(player: &Player, pos: &PosKey) -> bool {
+    let id = player.get_id();
+    let pid = (id.high, id.low);
+    let now = std::time::Instant::now();
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        if let Some((p, at)) = st.recent_places.get(&pid)
+            && p == pos
+            && now.duration_since(*at) < PLACE_COOLDOWN
+        {
+            return false;
+        }
+        if let Some((p, at)) = st.recent_opens.get(&pid)
+            && p == pos
+            && now.duration_since(*at) < OPEN_DEDUPE
+        {
+            st.recent_opens.insert(pid, (pos.clone(), now));
+            return false;
+        }
+        // Already viewing this block's GUI (e.g. a lagging duplicate packet).
+        let viewing = st
+            .sessions
+            .iter()
+            .any(|(k, sess)| k.high == id.high && k.low == id.low && sess.pos == *pos);
+        st.recent_opens.insert(pid, (pos.clone(), now));
+        !viewing
+    })
+}
+
 async fn open_gui(player: &Player, pos: PosKey, path: &str) {
     let (screen, fallback, kind) = match path {
         "crafting_grid" => (Screen::Generic9x4, "Crafting Grid", SessionKind::Crafting),
@@ -1703,8 +1882,14 @@ async fn open_gui(player: &Player, pos: PosKey, path: &str) {
     gui.set_allow_put_items(true).await;
     let inv = gui.get_inventory().await;
     fill_gui(&inv, &pos, kind).await;
-    let screen_id = player.open_gui(gui).await;
     let id = player.get_id();
+    // Opening replaces whatever screen the player had; forget their old sessions.
+    STATE.with(|s| {
+        s.borrow_mut()
+            .sessions
+            .retain(|k, _| !(k.high == id.high && k.low == id.low));
+    });
+    let screen_id = player.open_gui(gui).await;
     STATE.with(|s| {
         s.borrow_mut().sessions.insert(
             SessionKey {
@@ -1777,7 +1962,7 @@ async fn handle_click(
     cursor: Option<ItemStack>,
 ) {
     let inv = player.get_inventory();
-    if kind == SessionKind::DiskDrive && (0..8).contains(&slot) {
+    if kind == SessionKind::DiskDrive && (0..9).contains(&slot) {
         handle_disk_slot(player, gui_inv, &pos, slot as usize, cursor).await;
         return;
     }
@@ -1840,9 +2025,131 @@ async fn handle_click(
         }
         _ => {}
     }
-    persist_world_disks(&player.get_world());
+    persist_network(&player.get_world(), &pos);
     fill_gui(gui_inv, &pos, kind).await;
     inv.sync();
+}
+
+async fn non_empty(item: Option<ItemStack>) -> Option<ItemStack> {
+    let item = item?;
+    if item.get_count().await == 0 || item.get_registry_key().await == "minecraft:air" {
+        None
+    } else {
+        Some(item)
+    }
+}
+
+fn top_size(kind: SessionKind) -> u32 {
+    match kind {
+        SessionKind::DiskDrive => 27,
+        SessionKind::Crafting => 36,
+        SessionKind::Grid => 54,
+    }
+}
+
+/// Shift-click from the player section: a disk goes into the first free drive
+/// slot; in a grid any item goes into the network. `rel` is the index within the
+/// player section (0-26 main inventory, 27-35 hotbar).
+async fn shift_from_player(
+    player: &Player,
+    gui_inv: &Inventory,
+    pos: &PosKey,
+    kind: SessionKind,
+    rel: u32,
+    clicked: Option<ItemStack>,
+) {
+    let inv = player.get_inventory();
+    let storage_index = if rel < 27 {
+        rel as usize + 9
+    } else {
+        rel as usize - 27
+    };
+    let Some(item) = clicked else {
+        inv.sync();
+        return;
+    };
+    let name = plugin_item_id(&item).await;
+    let count = i64::from(item.get_count().await);
+    let mut contents = inv.get_storage_contents();
+    if storage_index >= contents.len() {
+        inv.sync();
+        return;
+    }
+    match kind {
+        SessionKind::DiskDrive => {
+            if content::disk_variant(content::id_path(&name)).is_none() {
+                inv.sync();
+                return;
+            }
+            let free = STATE.with(|s| {
+                s.borrow()
+                    .machines
+                    .get(pos)
+                    .and_then(|m| m.disks.iter().position(Option::is_none))
+            });
+            let Some(free) = free else {
+                inv.sync();
+                return;
+            };
+            if insert_disk(pos, free, &item).await {
+                contents[storage_index] = None;
+                inv.set_storage_contents(contents).await;
+                persist_at(player, pos);
+                tracing::info!(slot = free, item = %name, "jos disk insert (shift)");
+            }
+        }
+        SessionKind::Grid | SessionKind::Crafting => {
+            if let Some(amount) = transfer_amount(count) {
+                let inserted = take_from_network_insert(pos, &name, amount);
+                tracing::info!(resource = %name, amount, inserted, "jos grid insert (shift)");
+                let remain = amount - inserted;
+                if remain <= 0 {
+                    contents[storage_index] = None;
+                } else {
+                    item.set_count(remain as u8).await;
+                    contents[storage_index] = Some(item);
+                }
+                inv.set_storage_contents(contents).await;
+                persist_network(&player.get_world(), pos);
+            }
+        }
+    }
+    fill_gui(gui_inv, pos, kind).await;
+    inv.sync();
+}
+
+/// Puts a disk item into drive slot `slot` (which must be empty). Returns true on success.
+async fn insert_disk(pos: &PosKey, slot: usize, item: &ItemStack) -> bool {
+    let name = plugin_item_id(item).await;
+    let Some(variant) = content::disk_variant(content::id_path(&name)) else {
+        return false;
+    };
+    let config = STATE.with(|s| s.borrow().config.clone());
+    let handle = ItemStorageDisk::create::<String>(variant, &config);
+    load_disk_contents(item, &handle).await;
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        let Some(m) = st.machines.get_mut(pos) else {
+            return false;
+        };
+        if slot >= m.disks.len() || m.disks[slot].is_some() {
+            return false;
+        }
+        if let Some(comp) = &mut m.composite {
+            comp.add_source(handle.clone());
+        }
+        m.disks[slot] = Some(DiskSlot {
+            variant,
+            handle,
+            item_name: name.clone(),
+        });
+        true
+    })
+}
+
+/// Persists drive contents after a network change (all drives with disks in this world).
+fn persist_network(world: &World, _pos: &PosKey) {
+    persist_world_disks(world);
 }
 
 async fn handle_disk_slot(
