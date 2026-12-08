@@ -2043,8 +2043,15 @@ async fn paint_network(inv: &Inventory, pos: &PosKey, start: u32, count: u32) {
         let _ = stack
             .set_typed_component(
                 DataComponent::CustomName,
-                TypedComponent::StringValue(label),
+                TypedComponent::TextValue(TextComponent::text(&label)),
             )
+            .await;
+        // The stack count caps at 64; the real total lives in the name and lore.
+        stack
+            .set_lore(vec![
+                TextComponent::text(&format!("Stored: {amount}")),
+                TextComponent::text("Click: take a stack. Right-click: take 1"),
+            ])
             .await;
         inv.set_item(start + i as u32, Some(stack)).await;
     }
