@@ -36,6 +36,8 @@ use pumpkin_plugin_api::host::command::{
 use pumpkin_plugin_api::host::event::EventPriority;
 use pumpkin_plugin_api::host::item_content::{self, ItemDefinition};
 use pumpkin_plugin_api::inventory::Inventory;
+use pumpkin_plugin_api::player::PlayerInventory;
+use pumpkin_plugin_api::recipe::RecipeManager;
 use pumpkin_plugin_api::inventory_wit::ContainerFace;
 use pumpkin_plugin_api::item_stack::TypedComponent;
 use pumpkin_plugin_api::permissions;
@@ -83,6 +85,8 @@ struct PluginState {
     companions: HashSet<(u64, u64)>,
     /// Players whose client draws the native storage screens (CAP_STORAGE).
     storage_ui: HashSet<(u64, u64)>,
+    /// Server recipe manager, captured from the first GUI event; used to match the crafting matrix.
+    recipes: Option<Rc<RecipeManager>>,
     /// Last GUI open per player: (pos, when). Dedupes the per-hand / held-click repeats.
     recent_opens: HashMap<(u64, u64), (PosKey, std::time::Instant)>,
     /// Last machine placed per player: (pos, when). Suppresses the auto-open on place.
@@ -107,6 +111,7 @@ impl PluginState {
             sessions: HashMap::new(),
             companions: HashSet::new(),
             storage_ui: HashSet::new(),
+            recipes: None,
             recent_opens: HashMap::new(),
             recent_places: HashMap::new(),
         }
@@ -196,6 +201,8 @@ struct Machine {
     composite: Option<CompositeStorageImpl<String>>,
     storage: Option<StorageHandle<String>>,
     disks: Vec<Option<DiskSlot>>,
+    /// Crafting Grid matrix (9 slots, item id + count); empty for other blocks.
+    matrix: Vec<Option<(String, u8)>>,
     usage: PumpkinFlux,
 }
 
@@ -972,7 +979,7 @@ impl EventHandler<PlayerConfigureEvent> for OnConfigure {
 
 struct OnPayload;
 impl EventHandler<PlayerCustomPayloadEvent> for OnPayload {
-    async fn handle(&self, _server: Server, event: EventRef<'_, PlayerCustomPayloadEvent>) {
+    async fn handle(&self, server: Server, event: EventRef<'_, PlayerCustomPayloadEvent>) {
         let Ok(ev) = event.get() else {
             return;
         };
@@ -982,6 +989,11 @@ impl EventHandler<PlayerCustomPayloadEvent> for OnPayload {
         }
         if let Some(action) = protocol::decode_storage_action(&ev.data) {
             handle_storage_action(&ev.player, action).await;
+            return;
+        }
+        if let Some(action) = protocol::decode_craft_action(&ev.data) {
+            ensure_recipes(&server);
+            handle_craft_action(&ev.player, action).await;
             return;
         }
         let Some(hello) = protocol::decode_hello(&ev.data) else {
@@ -1100,7 +1112,8 @@ impl EventHandler<BlockPlaceEvent> for OnPlace {
 
 struct OnInteract;
 impl EventHandler<PlayerInteractEvent> for OnInteract {
-    async fn handle(&self, _server: Server, event: EventRef<'_, PlayerInteractEvent>) {
+    async fn handle(&self, server: Server, event: EventRef<'_, PlayerInteractEvent>) {
+        ensure_recipes(&server);
         let Ok(ev) = event.get() else {
             return;
         };
@@ -1179,6 +1192,9 @@ impl EventHandler<BlockBreakEvent> for OnBreak {
                 .drop_item_naturally(drop_pos, jos_stack(&block_id, 1).await)
                 .await;
             drop_disks(&ev.target_world, pos, &machine).await;
+            for (n, c) in machine.matrix.iter().flatten() {
+                let _ = ev.target_world.drop_item_naturally(drop_pos, named_stack(n, *c).await).await;
+            }
         }
         ev.target_world
             .set_block_state(
@@ -1221,7 +1237,8 @@ impl EventHandler<PluginBlockEntityTickEvent> for OnTick {
 
 struct OnClick;
 impl EventHandler<InventoryClickEvent> for OnClick {
-    async fn handle(&self, _server: Server, event: EventRef<'_, InventoryClickEvent>) {
+    async fn handle(&self, server: Server, event: EventRef<'_, InventoryClickEvent>) {
+        ensure_recipes(&server);
         let Ok(ev) = event.get() else {
             return;
         };
@@ -1401,6 +1418,11 @@ async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
         } else {
             Vec::new()
         },
+        matrix: if def.path == "crafting_grid" {
+            vec![None; MATRIX_SIZE]
+        } else {
+            Vec::new()
+        },
         usage,
     };
     persist_nbt(world, pos, def.be_type, &machine);
@@ -1508,9 +1530,18 @@ fn persist_nbt(world: &World, pos: BlockPos, be_type: &str, machine: &Machine) {
             }
         })
         .collect();
+    let matrix: Vec<serde_json::Value> = machine
+        .matrix
+        .iter()
+        .map(|m| match m {
+            None => serde_json::Value::Null,
+            Some((n, c)) => serde_json::json!([n, c]),
+        })
+        .collect();
     let json = serde_json::json!({
         "kind": machine.path,
         "disks": disks,
+        "matrix": matrix,
     });
     let bytes = nbt::write_be(be_type, &json.to_string());
     if let Err(e) = world.set_block_entity_nbt(pos, &bytes) {
@@ -1618,6 +1649,15 @@ fn restore_disks(world: &World, pos: BlockPos, json: &str) {
         let Some(machine) = st.machines.get_mut(&key) else {
             return;
         };
+        if let Some(arr) = v.get("matrix").and_then(|x| x.as_array()) {
+            for (i, m) in arr.iter().enumerate().take(machine.matrix.len()) {
+                machine.matrix[i] = m.as_array().and_then(|a| {
+                    let n = a.first()?.as_str()?.to_string();
+                    let c = u8::try_from(a.get(1)?.as_u64()?).ok()?;
+                    (c > 0).then_some((n, c))
+                });
+            }
+        }
         let Some(arr) = v.get("disks").and_then(|x| x.as_array()) else {
             return;
         };
@@ -2053,6 +2093,18 @@ async fn fill_gui(inv: &Inventory, pos: &PosKey, kind: SessionKind) {
             // The drive screen shows only its disk slots; the rest stays empty.
         }
         SessionKind::Crafting => {
+            for (i, m) in matrix_snapshot(pos).into_iter().enumerate() {
+                if let Some((n, c)) = m {
+                    inv.set_item(i as u32, Some(named_stack(&n, c).await)).await;
+                }
+            }
+            if let Some(out) = craft_preview(pos).await {
+                let stack = named_stack(&out.name, out.count).await;
+                stack
+                    .set_lore(vec![TextComponent::text("Click: craft. Shift-click: craft many")])
+                    .await;
+                inv.set_item(9, Some(stack)).await;
+            }
             paint_network(inv, pos, 10, 26).await;
         }
         SessionKind::Grid => {
@@ -2106,12 +2158,18 @@ async fn handle_click(
         inv.sync();
         return;
     }
-    if kind == SessionKind::Crafting && (0..9).contains(&slot) {
-        try_craft(player, &pos).await;
-        return;
-    }
-    if kind == SessionKind::Crafting && slot == 9 {
-        try_craft_take(player, &pos).await;
+    if kind == SessionKind::Crafting && (0..10).contains(&slot) {
+        let shift = matches!(click, ClickType::ShiftLeft | ClickType::ShiftRight);
+        let button = u8::from(matches!(click, ClickType::Right | ClickType::ShiftRight));
+        if slot == 9 {
+            craft_take(player, &pos, shift).await;
+        } else {
+            matrix_click(player, &pos, slot as usize, button, shift).await;
+        }
+        persist_pos(&player.get_world(), &pos);
+        persist_network(&player.get_world(), &pos);
+        fill_gui(gui_inv, &pos, kind).await;
+        inv.sync();
         return;
     }
     match click {
@@ -2442,29 +2500,13 @@ fn persist_world_disks(world: &World) {
     STATE.with(|s| {
         let st = s.borrow();
         for (k, m) in &st.machines {
-            if k.world == wid && m.disks.iter().any(Option::is_some) {
+            if k.world == wid
+                && (m.disks.iter().any(Option::is_some) || m.matrix.iter().any(Option::is_some))
+            {
                 persist_nbt(world, k.pos(), &format!("jos:{}", m.path), m);
             }
         }
     });
-}
-
-async fn try_craft(_player: &Player, _pos: &PosKey) {}
-
-async fn try_craft_take(player: &Player, pos: &PosKey) {
-    // v0.1: 4 dirt from network → 1 crafting table equivalent (oak planks from logs).
-    let logs = extract_from_network(pos, "minecraft:oak_log", 1);
-    if logs > 0 {
-        let leftover = take_from_network_insert(pos, "minecraft:oak_planks", 4);
-        if leftover < 4 {
-            let _ = leftover;
-        }
-        let inv = player.get_inventory();
-        let _ = inv
-            .give_item(ItemStack::new("minecraft:oak_planks", 4), true)
-            .await;
-        persist_world_disks(&player.get_world());
-    }
 }
 
 #[cfg(target_family = "wasm")]
@@ -2621,6 +2663,8 @@ async fn send_storage_view(player: &Player, screen_id: u8) {
             capacity,
             entries: Vec::new(),
             disks: drive_disks(&pos),
+            matrix: Vec::new(),
+            output: protocol::ViewStack::default(),
         },
         SessionKind::Grid | SessionKind::Crafting => protocol::StorageView {
             container_id: u32::from(screen_id),
@@ -2641,6 +2685,25 @@ async fn send_storage_view(player: &Player, screen_id: u8) {
                 })
                 .collect(),
             disks: Vec::new(),
+            matrix: if kind == SessionKind::Crafting {
+                matrix_snapshot(&pos)
+                    .into_iter()
+                    .map(|m| match m {
+                        Some((n, c)) => protocol::ViewStack { item: namespaced(&n), count: c },
+                        None => protocol::ViewStack::default(),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            output: if kind == SessionKind::Crafting {
+                craft_preview(&pos)
+                    .await
+                    .map(|o| protocol::ViewStack { item: namespaced(&o.name), count: o.count })
+                    .unwrap_or_default()
+            } else {
+                protocol::ViewStack::default()
+            },
         },
     };
     if let Some(java) = player.as_java() {
@@ -2760,6 +2823,302 @@ async fn handle_storage_action(player: &Player, a: protocol::StorageAction) {
         });
     }
     inv.sync();
+    send_storage_view(player, screen_id).await;
+}
+
+// ---------------------------------------------------------------------------
+// Crafting Grid: a persistent 3x3 matrix per block, matched against the server's real
+// recipes (fork WIT `recipe-manager.match-crafting`), with ingredients pulled from the
+// network after each craft.
+
+const MATRIX_SIZE: usize = 9;
+
+fn ensure_recipes(server: &Server) {
+    if STATE.with(|s| s.borrow().recipes.is_some()) {
+        return;
+    }
+    let rm = Rc::new(server.get_recipe_manager());
+    STATE.with(|s| s.borrow_mut().recipes = Some(rm));
+}
+
+fn matrix_snapshot(pos: &PosKey) -> Vec<Option<(String, u8)>> {
+    STATE.with(|s| {
+        s.borrow()
+            .machines
+            .get(pos)
+            .map(|m| m.matrix.clone())
+            .unwrap_or_default()
+    })
+}
+
+fn matrix_set(pos: &PosKey, i: usize, v: Option<(String, u8)>) {
+    STATE.with(|s| {
+        if let Some(m) = s.borrow_mut().machines.get_mut(pos) {
+            if i < m.matrix.len() {
+                m.matrix[i] = v;
+            }
+        }
+    });
+}
+
+/// What the current matrix would craft.
+struct CraftOut {
+    name: String,
+    count: u8,
+    remainders: Vec<Option<(String, u8)>>,
+}
+
+async fn craft_preview(pos: &PosKey) -> Option<CraftOut> {
+    let snap = matrix_snapshot(pos);
+    if snap.len() != MATRIX_SIZE || snap.iter().all(Option::is_none) {
+        return None;
+    }
+    let rm = STATE.with(|s| s.borrow().recipes.clone())?;
+    let mut grid = Vec::with_capacity(MATRIX_SIZE);
+    for e in &snap {
+        grid.push(match e {
+            Some((n, _)) => Some(named_stack(n, 1).await),
+            None => None,
+        });
+    }
+    let m = rm.match_crafting(3, 3, grid).await?;
+    let name = plugin_item_id(&m.output).await;
+    let count = u8::try_from(m.output.get_count().await).unwrap_or(1);
+    if count == 0 {
+        return None;
+    }
+    let mut remainders = Vec::with_capacity(MATRIX_SIZE);
+    for r in m.remainders {
+        remainders.push(match non_empty(r).await {
+            Some(st) => Some((
+                plugin_item_id(&st).await,
+                u8::try_from(st.get_count().await).unwrap_or(1),
+            )),
+            None => None,
+        });
+    }
+    Some(CraftOut { name, count, remainders })
+}
+
+/// Gives `count` of `name` to the player, putting what does not fit into the network and
+/// dropping the rest at their feet.
+async fn give_or_store(player: &Player, pos: &PosKey, name: &str, count: i64) {
+    let mut left = count;
+    while left > 0 {
+        let n = left.min(64);
+        let leftover = player
+            .get_inventory()
+            .give_item(named_stack(name, n as u8).await, false)
+            .await;
+        left -= n;
+        if let Some(rest) = leftover {
+            let back = i64::from(rest.get_count().await);
+            if back > 0 {
+                let stored = take_from_network_insert(pos, name, back).max(0);
+                if stored < back {
+                    let _ = player
+                        .get_inventory()
+                        .give_item(named_stack(name, (back - stored) as u8).await, true)
+                        .await;
+                }
+            }
+        }
+    }
+}
+
+async fn matrix_click(player: &Player, pos: &PosKey, slot: usize, button: u8, shift: bool) {
+    if slot >= MATRIX_SIZE {
+        return;
+    }
+    let inv = player.get_inventory();
+    let cur = matrix_snapshot(pos).get(slot).cloned().flatten();
+    if shift {
+        if let Some((n, c)) = cur {
+            let stored = take_from_network_insert(pos, &n, i64::from(c)).max(0);
+            let rest = i64::from(c) - stored;
+            if rest > 0 {
+                give_or_store(player, pos, &n, rest).await;
+            }
+            matrix_set(pos, slot, None);
+        }
+        return;
+    }
+    let cursor = non_empty(inv.get_cursor_item()).await;
+    match cursor {
+        Some(held) => {
+            let hn = plugin_item_id(&held).await;
+            let hc = i64::from(held.get_count().await);
+            let max = i64::from(held.get_max_count().await).max(1);
+            let want = if button == 1 { 1 } else { hc };
+            match cur {
+                None => {
+                    matrix_set(pos, slot, Some((hn, want as u8)));
+                    set_cursor_count(&inv, held, hc - want).await;
+                }
+                Some((n, k)) if n == hn => {
+                    let put = want.min(max - i64::from(k)).max(0);
+                    if put > 0 {
+                        matrix_set(pos, slot, Some((n, (i64::from(k) + put) as u8)));
+                        set_cursor_count(&inv, held, hc - put).await;
+                    }
+                }
+                Some((n, k)) => {
+                    // Swap: the slot's stack goes to the cursor, the cursor's into the slot.
+                    matrix_set(pos, slot, Some((hn, hc.min(64) as u8)));
+                    inv.set_cursor_item(Some(named_stack(&n, k).await)).await;
+                }
+            }
+        }
+        None => {
+            if let Some((n, k)) = cur {
+                let take = if button == 1 { (i64::from(k) + 1) / 2 } else { i64::from(k) };
+                inv.set_cursor_item(Some(named_stack(&n, take as u8).await)).await;
+                let left = i64::from(k) - take;
+                matrix_set(pos, slot, (left > 0).then(|| (n, left as u8)));
+            }
+        }
+    }
+}
+
+async fn set_cursor_count(inv: &PlayerInventory, held: ItemStack, left: i64) {
+    if left <= 0 {
+        inv.set_cursor_item(None).await;
+    } else {
+        held.set_count(left as u8).await;
+        inv.set_cursor_item(Some(held)).await;
+    }
+}
+
+/// Takes the output once (to the cursor) or, with shift, up to 64 crafts into the inventory.
+/// Each craft consumes one of every ingredient, returns remainders (buckets, bottles) and then
+/// refills the matrix from the network.
+async fn craft_take(player: &Player, pos: &PosKey, shift: bool) {
+    let inv = player.get_inventory();
+    let mut crafted = 0;
+    for _ in 0..(if shift { 64 } else { 1 }) {
+        let Some(out) = craft_preview(pos).await else {
+            break;
+        };
+        let held = if shift { None } else { non_empty(inv.get_cursor_item()).await };
+        if let Some(h) = &held {
+            let hn = plugin_item_id(h).await;
+            let room = i64::from(h.get_max_count().await) - i64::from(h.get_count().await);
+            if hn != out.name || room < i64::from(out.count) {
+                break;
+            }
+        }
+        let before = matrix_snapshot(pos);
+        let mut overflow: Vec<(String, u8)> = Vec::new();
+        for (i, slot) in before.iter().enumerate() {
+            let Some((n, c)) = slot else { continue };
+            let mut next = (*c > 1).then(|| (n.clone(), c - 1));
+            if let Some(Some((rn, rc))) = out.remainders.get(i) {
+                match &mut next {
+                    None => next = Some((rn.clone(), *rc)),
+                    Some((nn, nc)) if nn == rn && u16::from(*nc) + u16::from(*rc) <= 64 => *nc += rc,
+                    Some(_) => overflow.push((rn.clone(), *rc)),
+                }
+            }
+            matrix_set(pos, i, next);
+        }
+        for (n, c) in overflow {
+            give_or_store(player, pos, &n, i64::from(c)).await;
+        }
+        match held {
+            Some(h) => {
+                let total = i64::from(h.get_count().await) + i64::from(out.count);
+                h.set_count(total as u8).await;
+                inv.set_cursor_item(Some(h)).await;
+            }
+            None if !shift => {
+                inv.set_cursor_item(Some(named_stack(&out.name, out.count).await)).await;
+            }
+            None => give_or_store(player, pos, &out.name, i64::from(out.count)).await,
+        }
+        crafted += 1;
+        // Pull from the network: top each ingredient slot back up to what was placed.
+        let now = matrix_snapshot(pos);
+        for (i, slot) in before.iter().enumerate() {
+            let Some((n, want)) = slot else { continue };
+            let have = match now.get(i).cloned().flatten() {
+                None => 0,
+                Some((cn, cc)) if cn == *n => i64::from(cc),
+                Some(_) => continue,
+            };
+            let need = i64::from(*want) - have;
+            if need > 0 {
+                let got = extract_from_network(pos, n, need).max(0);
+                if got > 0 {
+                    matrix_set(pos, i, Some((n.clone(), (have + got) as u8)));
+                }
+            }
+        }
+    }
+    tracing::info!(shift, crafted, "jos craft take");
+}
+
+async fn craft_pull(pos: &PosKey, item: &str, slot: u8) {
+    let name = network_items(pos)
+        .into_iter()
+        .find(|(n, a)| *a > 0 && (n == item || namespaced(n) == item))
+        .map(|(n, _)| n);
+    let Some(name) = name else { return };
+    let snap = matrix_snapshot(pos);
+    let target = if slot == 255 {
+        snap.iter().position(|m| match m {
+            None => true,
+            Some((n, c)) => *n == name && *c < 64,
+        })
+    } else {
+        let i = slot as usize;
+        snap.get(i).and_then(|m| match m {
+            None => Some(i),
+            Some((n, c)) if *n == name && *c < 64 => Some(i),
+            _ => None,
+        })
+    };
+    let Some(i) = target else { return };
+    if extract_from_network(pos, &name, 1) > 0 {
+        let c = snap[i].as_ref().map_or(0, |m| m.1);
+        matrix_set(pos, i, Some((name, c + 1)));
+    }
+}
+
+async fn handle_craft_action(player: &Player, a: protocol::CraftAction) {
+    let Ok(screen_id) = u8::try_from(a.container_id) else {
+        return;
+    };
+    let Some((pos, kind)) = session_for(player, screen_id) else {
+        return;
+    };
+    if kind != SessionKind::Crafting {
+        return;
+    }
+    match a.op {
+        protocol::CRAFT_MATRIX_CLICK => {
+            matrix_click(player, &pos, a.slot as usize, a.button, a.shift).await;
+        }
+        protocol::CRAFT_TAKE => craft_take(player, &pos, a.shift).await,
+        protocol::CRAFT_PULL => craft_pull(&pos, &a.item, a.slot).await,
+        protocol::CRAFT_CLEAR => {
+            for i in 0..MATRIX_SIZE {
+                matrix_click(player, &pos, i, 0, true).await;
+            }
+        }
+        _ => return,
+    }
+    let world = player.get_world();
+    persist_pos(&world, &pos);
+    persist_network(&world, &pos);
+    let key = session_key(player, screen_id);
+    let session = STATE.with(|s| s.borrow_mut().sessions.remove(&key));
+    if let Some(session) = session {
+        fill_gui(&session.inv, &pos, kind).await;
+        STATE.with(|s| {
+            s.borrow_mut().sessions.insert(key, session);
+        });
+    }
+    player.get_inventory().sync();
     send_storage_view(player, screen_id).await;
 }
 

@@ -45,6 +45,43 @@ pub const ACTION_EXTRACT: u8 = 0;
 /// Storage action: put the cursor stack into the network (button 0 = all, 1 = one).
 pub const ACTION_INSERT: u8 = 1;
 
+/// C2S craft action id (Crafting Grid matrix and output).
+pub const C2S_CRAFT_ACTION: u32 = 10;
+/// Craft op: click matrix slot `slot` (button 0/1, shift moves the stack to the network).
+pub const CRAFT_MATRIX_CLICK: u8 = 0;
+/// Craft op: take the output (shift crafts as many as fit into the inventory).
+pub const CRAFT_TAKE: u8 = 1;
+/// Craft op: pull one `item` from the network into matrix slot `slot` (255 = first free slot).
+pub const CRAFT_PULL: u8 = 2;
+/// Craft op: send the whole matrix back to the network.
+pub const CRAFT_CLEAR: u8 = 3;
+
+/// An item and count (a matrix slot or the craft output); empty `item` means nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ViewStack {
+    /// Namespaced item id, empty when the slot is empty.
+    pub item: String,
+    /// Count.
+    pub count: u8,
+}
+
+/// C2S craft action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CraftAction {
+    /// Container id the client had open.
+    pub container_id: u32,
+    /// CRAFT_* op.
+    pub op: u8,
+    /// Matrix slot 0-8 (or 255).
+    pub slot: u8,
+    /// Mouse button: 0 left, 1 right.
+    pub button: u8,
+    /// Shift held.
+    pub shift: bool,
+    /// Item id (pull only).
+    pub item: String,
+}
+
 /// One stored resource.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewEntry {
@@ -82,6 +119,10 @@ pub struct StorageView {
     pub entries: Vec<ViewEntry>,
     /// Drive disks (drive views only).
     pub disks: Vec<ViewDisk>,
+    /// Crafting matrix (9 entries, crafting views only; empty otherwise).
+    pub matrix: Vec<ViewStack>,
+    /// Crafting output for the current matrix (crafting views only).
+    pub output: ViewStack,
 }
 
 /// C2S storage action.
@@ -238,7 +279,31 @@ pub fn encode_storage_view(v: &StorageView) -> Vec<u8> {
         put_i64(&mut w, d.used);
         put_i64(&mut w, d.capacity);
     }
+    w.varint(v.matrix.len() as u32);
+    for m in &v.matrix {
+        w.string(&m.item);
+        w.0.push(m.count);
+    }
+    w.string(&v.output.item);
+    w.0.push(v.output.count);
     w.0
+}
+
+/// Decode C2S craft action. `None` if not a craft action or truncated.
+#[must_use]
+pub fn decode_craft_action(data: &[u8]) -> Option<CraftAction> {
+    let mut r = Reader { data, pos: 0 };
+    if r.varint()? != C2S_CRAFT_ACTION {
+        return None;
+    }
+    Some(CraftAction {
+        container_id: r.varint()?,
+        op: r.u8()?,
+        slot: r.u8()?,
+        button: r.u8()?,
+        shift: r.u8()? != 0,
+        item: r.string()?,
+    })
 }
 
 /// Decode C2S storage action. `None` if not a storage action or truncated.
@@ -496,6 +561,41 @@ mod tests {
     }
 
     #[test]
+    fn craft_action_decodes() {
+        let mut w = Buf::new();
+        w.varint(C2S_CRAFT_ACTION);
+        w.varint(4);
+        w.0.push(CRAFT_PULL);
+        w.0.push(255);
+        w.0.push(0);
+        w.0.push(0);
+        w.string("minecraft:oak_planks");
+        let a = decode_craft_action(&w.0).unwrap();
+        assert_eq!((a.container_id, a.op, a.slot), (4, CRAFT_PULL, 255));
+        assert_eq!(a.item, "minecraft:oak_planks");
+        assert!(decode_storage_action(&w.0).is_none());
+    }
+
+    #[test]
+    fn storage_view_carries_matrix_and_output() {
+        let v = StorageView {
+            container_id: 1,
+            kind: VIEW_CRAFTING,
+            connected: true,
+            used: 0,
+            capacity: 0,
+            entries: vec![],
+            disks: vec![],
+            matrix: vec![ViewStack { item: "minecraft:stick".into(), count: 2 }],
+            output: ViewStack { item: "minecraft:torch".into(), count: 4 },
+        };
+        let b = encode_storage_view(&v);
+        let tail = &b[b.len() - 4 - "minecraft:torch".len() - 1..];
+        assert_eq!(tail[tail.len() - 1], 4);
+        assert!(b.windows(15).any(|w| w == b"minecraft:torch"));
+    }
+
+    #[test]
     fn storage_view_encodes_large_amounts() {
         let v = StorageView {
             container_id: 2,
@@ -505,6 +605,8 @@ mod tests {
             capacity: 65_536,
             entries: vec![ViewEntry { item: "minecraft:dirt".into(), amount: 5_000_000_000 }],
             disks: vec![],
+            matrix: vec![],
+            output: ViewStack::default(),
         };
         let b = encode_storage_view(&v);
         assert_eq!(b[0], 9);
