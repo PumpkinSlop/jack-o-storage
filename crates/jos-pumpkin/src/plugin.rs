@@ -2039,7 +2039,7 @@ async fn paint_network(inv: &Inventory, pos: &PosKey, start: u32, count: u32) {
     for (i, (name, amount)) in items.into_iter().take(count as usize).enumerate() {
         let n = amount.clamp(1, 64) as u8;
         let stack = named_stack(&name, n).await;
-        let label = format!("{} x{amount}", content::display_name(&name));
+        let label = format!("{} x{amount}", content::label_name(&name));
         let _ = stack
             .set_typed_component(
                 DataComponent::CustomName,
