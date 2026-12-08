@@ -55,6 +55,8 @@ pub const CRAFT_TAKE: u8 = 1;
 pub const CRAFT_PULL: u8 = 2;
 /// Craft op: send the whole matrix back to the network.
 pub const CRAFT_CLEAR: u8 = 3;
+/// Craft op: put `button` items of the cursor stack into matrix slot `slot` (drag distribution).
+pub const CRAFT_MATRIX_PUT: u8 = 4;
 
 /// An item and count (a matrix slot or the craft output); empty `item` means nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -586,8 +588,14 @@ mod tests {
             capacity: 0,
             entries: vec![],
             disks: vec![],
-            matrix: vec![ViewStack { item: "minecraft:stick".into(), count: 2 }],
-            output: ViewStack { item: "minecraft:torch".into(), count: 4 },
+            matrix: vec![ViewStack {
+                item: "minecraft:stick".into(),
+                count: 2,
+            }],
+            output: ViewStack {
+                item: "minecraft:torch".into(),
+                count: 4,
+            },
         };
         let b = encode_storage_view(&v);
         let tail = &b[b.len() - 4 - "minecraft:torch".len() - 1..];
@@ -603,7 +611,10 @@ mod tests {
             connected: true,
             used: 5_000_000_000,
             capacity: 65_536,
-            entries: vec![ViewEntry { item: "minecraft:dirt".into(), amount: 5_000_000_000 }],
+            entries: vec![ViewEntry {
+                item: "minecraft:dirt".into(),
+                amount: 5_000_000_000,
+            }],
             disks: vec![],
             matrix: vec![],
             output: ViewStack::default(),

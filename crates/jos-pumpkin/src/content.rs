@@ -32,6 +32,19 @@ pub struct BlockDef {
     pub color: [u8; 3],
 }
 
+/// Block that shows an occupied Disk Drive (`facing` x `disks` 1-8). It is registered last so every
+/// earlier block state id stays stable. It is never placed by hand: the drive switches to it while
+/// disks are inside, and back to `jos:disk_drive` when it is empty.
+pub const DISK_DRIVE_DISKS: &str = "jos:disk_drive_disks";
+
+impl BlockDef {
+    /// True for a state variant of another block (shares its block entity, has no item).
+    #[must_use]
+    pub fn is_variant(&self) -> bool {
+        self.be_type != self.name
+    }
+}
+
 /// Registered item (not the block item when the block already covers it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemDef {
@@ -146,6 +159,16 @@ pub const BLOCKS: &[BlockDef] = &[
         [0x37, 0x47, 0x4F],
         true,
     ),
+    // Keep this last: new states append, so existing block state ids never move.
+    BlockDef {
+        name: DISK_DRIVE_DISKS,
+        path: "disk_drive_disks",
+        fallback: Fallback::FullBlock,
+        be_type: "jos:disk_drive",
+        ticking: true,
+        vanilla_item: "minecraft:stone",
+        color: [0x3A, 0x3A, 0x48],
+    },
 ];
 
 /// Crafting ingredients, processors, disks.
@@ -306,7 +329,7 @@ pub fn gui_translation_key(path: &str) -> String {
 #[must_use]
 pub fn translation_entries_en_us() -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for b in BLOCKS {
+    for b in BLOCKS.iter().filter(|b| !b.is_variant()) {
         let pretty = display_name(b.path);
         out.push((block_translation_key(b.name), pretty.to_string()));
         out.push((item_translation_key(b.name), pretty.to_string()));
@@ -487,7 +510,9 @@ mod tests {
         assert!(block_by_name("jos:controller").is_some());
         assert!(block_by_name("crafting_grid").is_some());
         assert_eq!(block_by_name("cable").unwrap().fallback, Fallback::Cable);
-        assert_eq!(BLOCKS.len(), 18);
+        assert_eq!(BLOCKS.len(), 19);
+        assert_eq!(BLOCKS.last().unwrap().name, DISK_DRIVE_DISKS);
+        assert!(BLOCKS.last().unwrap().is_variant());
         assert!(item_by_name("1k_storage_disk").unwrap().disk);
         assert_eq!(display_name("jos:controller"), "Controller");
         assert_eq!(display_name("1k_storage_disk"), "Storage Disk (1k)");
@@ -508,7 +533,7 @@ mod tests {
     fn names_are_stable() {
         for b in BLOCKS {
             assert!(b.name.starts_with("jos:"));
-            assert_eq!(b.be_type, b.name);
+            assert!(b.is_variant() || b.be_type == b.name);
         }
         for i in ITEMS {
             assert_eq!(i.item_model, i.name);

@@ -36,13 +36,13 @@ use pumpkin_plugin_api::host::command::{
 use pumpkin_plugin_api::host::event::EventPriority;
 use pumpkin_plugin_api::host::item_content::{self, ItemDefinition};
 use pumpkin_plugin_api::inventory::Inventory;
-use pumpkin_plugin_api::player::PlayerInventory;
-use pumpkin_plugin_api::recipe::RecipeManager;
 use pumpkin_plugin_api::inventory_wit::ContainerFace;
 use pumpkin_plugin_api::item_stack::TypedComponent;
 use pumpkin_plugin_api::permissions;
 use pumpkin_plugin_api::player::Player;
+use pumpkin_plugin_api::player::PlayerInventory;
 use pumpkin_plugin_api::plugin_block_entity;
+use pumpkin_plugin_api::recipe::RecipeManager;
 use pumpkin_plugin_api::resource_pack;
 use pumpkin_plugin_api::world::{BlockDirection, BlockFlags, BlockPos, World};
 use pumpkin_plugin_api::{
@@ -73,6 +73,15 @@ impl JosBlock {
     const fn contains(&self, state: u16) -> bool {
         state >= self.base && state < self.base + self.count
     }
+}
+
+/// True when `state` belongs to `def`'s block, or for the Disk Drive to its occupied variant.
+fn owns_state(blocks: &HashMap<String, JosBlock>, def: &BlockDef, state: u16) -> bool {
+    blocks.get(def.name).is_some_and(|b| b.contains(state))
+        || (def.path == "disk_drive"
+            && blocks
+                .get(content::DISK_DRIVE_DISKS)
+                .is_some_and(|b| b.contains(state)))
 }
 
 struct PluginState {
@@ -449,7 +458,21 @@ fn block_definition(b: &BlockDef) -> BlockDefinition {
         drops: BlockDrops::Nothing,
         tags: vec!["minecraft:mineable/pickaxe".into()],
     };
-    if HORIZONTAL.contains(&b.path) {
+    if b.is_variant() {
+        // Occupied Disk Drive: same `facing` as the drive, plus how many disks are inside.
+        def.properties = vec![
+            BlockProperty {
+                name: "facing".into(),
+                kind: PropertyKind::Enumeration(
+                    DIRECTIONS[..4].iter().map(|d| (*d).into()).collect(),
+                ),
+            },
+            BlockProperty {
+                name: "disks".into(),
+                kind: PropertyKind::Enumeration((1..=DRIVE_SLOTS).map(|n| n.to_string()).collect()),
+            },
+        ];
+    } else if HORIZONTAL.contains(&b.path) {
         def.properties = vec![BlockProperty {
             name: "facing".into(),
             kind: PropertyKind::Enumeration(DIRECTIONS[..4].iter().map(|d| (*d).into()).collect()),
@@ -540,6 +563,8 @@ const ATTACHMENTS: &[&str] = &[
     "constructor",
     "destructor",
 ];
+/// Disk slots in a Disk Drive (RS2: 8).
+const DRIVE_SLOTS: usize = 8;
 const DIRECTIONS: [&str; 6] = ["north", "south", "east", "west", "up", "down"];
 
 /// RS2 attachment box (`from 3,3,0 to 13,13,6`; constructor/destructor 2..14) on `side`.
@@ -609,8 +634,10 @@ fn register_content() -> Result<()> {
             block_placement::set_block_placement_rules(b.name, &rules)
                 .map_err(|e| format!("placement {}: {e}", b.name))?;
         }
-        plugin_block_entity::register_type(b.be_type, b.ticking)
-            .map_err(|e| format!("be {}: {e}", b.be_type))?;
+        if !b.is_variant() {
+            plugin_block_entity::register_type(b.be_type, b.ticking)
+                .map_err(|e| format!("be {}: {e}", b.be_type))?;
+        }
         defs.push((b, def));
     }
     let members: Vec<String> = content::BLOCKS.iter().map(|b| b.name.to_string()).collect();
@@ -625,6 +652,11 @@ fn register_content() -> Result<()> {
         .map_err(|e| format!("item {}: {e}", i.name))?;
     }
     for b in content::BLOCKS {
+        if b.is_variant() {
+            // No item of its own: the drive's drops are custom (OnBreak) and its item stays linked
+            // to `jos:disk_drive`.
+            continue;
+        }
         item_content::register_item(&ItemDefinition {
             key: b.name.into(),
             components: vec![],
@@ -658,11 +690,12 @@ fn register_content() -> Result<()> {
                 properties: vec![],
             });
         }
-        for name in content::ITEMS
-            .iter()
-            .map(|i| i.name)
-            .chain(content::BLOCKS.iter().map(|b| b.name))
-        {
+        for name in content::ITEMS.iter().map(|i| i.name).chain(
+            content::BLOCKS
+                .iter()
+                .filter(|b| !b.is_variant())
+                .map(|b| b.name),
+        ) {
             st.registry.items.push(RegistryItem {
                 name: name.to_string(),
                 vanilla_base: name.to_string(),
@@ -1193,7 +1226,10 @@ impl EventHandler<BlockBreakEvent> for OnBreak {
                 .await;
             drop_disks(&ev.target_world, pos, &machine).await;
             for (n, c) in machine.matrix.iter().flatten() {
-                let _ = ev.target_world.drop_item_naturally(drop_pos, named_stack(n, *c).await).await;
+                let _ = ev
+                    .target_world
+                    .drop_item_naturally(drop_pos, named_stack(n, *c).await)
+                    .await;
             }
         }
         ev.target_world
@@ -1283,6 +1319,9 @@ impl EventHandler<InventoryClickEvent> for OnClick {
                 clicked_item,
             )
             .await;
+            if session.kind == SessionKind::DiskDrive {
+                update_drive_visual(&ev.player.get_world(), session.pos.pos()).await;
+            }
             STATE.with(|s| {
                 s.borrow_mut().sessions.insert(key, session);
             });
@@ -1303,6 +1342,9 @@ impl EventHandler<InventoryClickEvent> for OnClick {
             cursor,
         )
         .await;
+        if session.kind == SessionKind::DiskDrive {
+            update_drive_visual(&ev.player.get_world(), session.pos.pos()).await;
+        }
         STATE.with(|s| {
             s.borrow_mut().sessions.insert(key, session);
         });
@@ -1387,7 +1429,7 @@ async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
     let state_id = block.map_or(0, |b| b.id);
     // Vanilla placement (real block item) sets the state itself, with cable connections.
     let current = world.get_block_state_id(pos);
-    if !block.is_some_and(|b| b.contains(current)) {
+    if !STATE.with(|s| owns_state(&s.borrow().blocks, def, current)) {
         world
             .set_block_state(
                 pos,
@@ -1562,8 +1604,7 @@ async fn maybe_restore(world: &World, pos: BlockPos, type_name: &str) {
     let Some(def) = content::block_by_name(type_name) else {
         return;
     };
-    let expected = STATE.with(|s| s.borrow().blocks.get(def.name).copied());
-    if !expected.is_some_and(|b| b.contains(logical)) {
+    if !STATE.with(|s| owns_state(&s.borrow().blocks, def, logical)) {
         return;
     }
     let raw = world.get_block_entity_nbt(pos);
@@ -1583,6 +1624,7 @@ async fn maybe_restore(world: &World, pos: BlockPos, type_name: &str) {
         restore_disks(world, pos, &json);
         // place_machine wrote an empty record; save the restored disks back.
         persist_pos(world, &key);
+        update_drive_visual(world, pos).await;
     }
 }
 
@@ -1596,8 +1638,90 @@ fn def_at(world: &World, pos: BlockPos) -> Option<&'static BlockDef> {
         let st = s.borrow();
         content::BLOCKS
             .iter()
-            .find(|d| st.blocks.get(d.name).is_some_and(|b| b.contains(state)))
+            .filter(|d| !d.is_variant())
+            .find(|d| owns_state(&st.blocks, d, state))
     })
+}
+
+/// Block states are numbered with properties sorted by name (`disks` before `facing`), so the
+/// index is `(disks - 1) * 4 + facing`.
+/// State a drive with `count` disks should have, keeping `facing`; `None` when `current` is not a drive.
+fn drive_target(empty: JosBlock, full: JosBlock, current: u16, count: usize) -> Option<u16> {
+    let facing = if empty.contains(current) {
+        current - empty.base
+    } else if full.contains(current) {
+        (current - full.base) % 4
+    } else {
+        return None;
+    };
+    Some(if count == 0 {
+        empty.base + facing
+    } else {
+        full.base + (count.min(DRIVE_SLOTS) as u16 - 1) * 4 + facing
+    })
+}
+
+/// `facing` index of a drive state (either block).
+fn target_facing(empty: JosBlock, full: JosBlock, state: u16) -> u16 {
+    if empty.contains(state) {
+        state - empty.base
+    } else {
+        (state - full.base) % 4
+    }
+}
+
+/// Switches a Disk Drive between its empty block and the occupied variant so its front shows one
+/// disk per inserted disk. Keeps `facing`; does nothing for other blocks or when already right.
+async fn update_drive_visual(world: &World, pos: BlockPos) {
+    let key = PosKey::new(world, pos);
+    let count = STATE.with(|s| {
+        s.borrow()
+            .machines
+            .get(&key)
+            .filter(|m| m.path == "disk_drive")
+            .map(|m| m.disks.iter().filter(|d| d.is_some()).count())
+    });
+    let Some(count) = count else {
+        return;
+    };
+    let (empty, full) = STATE.with(|s| {
+        let st = s.borrow();
+        (
+            st.blocks.get("jos:disk_drive").copied(),
+            st.blocks.get(content::DISK_DRIVE_DISKS).copied(),
+        )
+    });
+    let (Some(empty), Some(full)) = (empty, full) else {
+        return;
+    };
+    let current = world.get_block_state_id(pos);
+    let Some(target) = drive_target(empty, full, current, count) else {
+        return;
+    };
+    let facing = target_facing(empty, full, target);
+    if target == current {
+        return;
+    }
+    world
+        .set_block_state(
+            pos,
+            target,
+            BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE,
+        )
+        .await;
+    // A state change inside the same block keeps the block entity; make sure it survived.
+    let _ = world.set_plugin_block_entity(pos, "jos:disk_drive");
+    persist_pos(world, &key);
+    tracing::info!(
+        disks = count,
+        facing,
+        from = current,
+        to = target,
+        x = pos.x,
+        y = pos.y,
+        z = pos.z,
+        "jos drive state"
+    );
 }
 
 /// Rebuilds machines after a restart. Block-entity ticks only restore ticking types
@@ -2101,7 +2225,9 @@ async fn fill_gui(inv: &Inventory, pos: &PosKey, kind: SessionKind) {
             if let Some(out) = craft_preview(pos).await {
                 let stack = named_stack(&out.name, out.count).await;
                 stack
-                    .set_lore(vec![TextComponent::text("Click: craft. Shift-click: craft many")])
+                    .set_lore(vec![TextComponent::text(
+                        "Click: craft. Shift-click: craft many",
+                    )])
                     .await;
                 inv.set_item(9, Some(stack)).await;
             }
@@ -2517,6 +2643,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn drive_states_keep_facing_and_count_disks() {
+        let empty = JosBlock {
+            id: 100,
+            base: 100,
+            count: 4,
+        };
+        let full = JosBlock {
+            id: 500,
+            base: 500,
+            count: 32,
+        };
+        for facing in 0..4u16 {
+            let e = empty.base + facing;
+            assert_eq!(drive_target(empty, full, e, 0), Some(e));
+            for n in 1..=8usize {
+                let t = drive_target(empty, full, e, n).unwrap();
+                assert!(full.contains(t));
+                assert_eq!(target_facing(empty, full, t), facing);
+                assert_eq!(t, full.base + (n as u16 - 1) * 4 + facing);
+                // From the occupied block to any other count and back to empty.
+                assert_eq!(drive_target(empty, full, t, 0), Some(e));
+                assert_eq!(drive_target(empty, full, t, n), Some(t));
+            }
+            // More disks than slots clamps to a full drive.
+            assert_eq!(
+                drive_target(empty, full, e, 99),
+                drive_target(empty, full, e, 8)
+            );
+        }
+        assert_eq!(drive_target(empty, full, 9, 3), None);
+    }
+
+    #[test]
     fn plugin_metadata() {
         let p = JosPlugin::new();
         assert_eq!(p.metadata().name, "jos");
@@ -2689,7 +2848,10 @@ async fn send_storage_view(player: &Player, screen_id: u8) {
                 matrix_snapshot(&pos)
                     .into_iter()
                     .map(|m| match m {
-                        Some((n, c)) => protocol::ViewStack { item: namespaced(&n), count: c },
+                        Some((n, c)) => protocol::ViewStack {
+                            item: namespaced(&n),
+                            count: c,
+                        },
                         None => protocol::ViewStack::default(),
                     })
                     .collect()
@@ -2699,7 +2861,10 @@ async fn send_storage_view(player: &Player, screen_id: u8) {
             output: if kind == SessionKind::Crafting {
                 craft_preview(&pos)
                     .await
-                    .map(|o| protocol::ViewStack { item: namespaced(&o.name), count: o.count })
+                    .map(|o| protocol::ViewStack {
+                        item: namespaced(&o.name),
+                        count: o.count,
+                    })
                     .unwrap_or_default()
             } else {
                 protocol::ViewStack::default()
@@ -2719,11 +2884,7 @@ async fn send_storage_view(player: &Player, screen_id: u8) {
 /// right = half a stack (rounded up), shift = up to a stack into the inventory.
 fn extract_amount(stored: i64, max_stack: i64, button: u8) -> i64 {
     let stack = stored.min(max_stack.max(1));
-    if button == 1 {
-        (stack + 1) / 2
-    } else {
-        stack
-    }
+    if button == 1 { (stack + 1) / 2 } else { stack }
 }
 
 async fn handle_storage_action(player: &Player, a: protocol::StorageAction) {
@@ -2731,7 +2892,10 @@ async fn handle_storage_action(player: &Player, a: protocol::StorageAction) {
         return;
     };
     let Some((pos, kind)) = session_for(player, screen_id) else {
-        tracing::debug!(container = a.container_id, "jos storage action without session");
+        tracing::debug!(
+            container = a.container_id,
+            "jos storage action without session"
+        );
         return;
     };
     if kind == SessionKind::DiskDrive {
@@ -2761,7 +2925,11 @@ async fn handle_storage_action(player: &Player, a: protocol::StorageAction) {
             }
         }
         protocol::ACTION_EXTRACT => {
-            let name = a.item.strip_prefix("minecraft:").unwrap_or(&a.item).to_string();
+            let name = a
+                .item
+                .strip_prefix("minecraft:")
+                .unwrap_or(&a.item)
+                .to_string();
             let stored = network_items(&pos)
                 .into_iter()
                 .find(|(n, _)| *n == name || namespaced(n) == a.item)
@@ -2776,7 +2944,9 @@ async fn handle_storage_action(player: &Player, a: protocol::StorageAction) {
                 let take = extract_amount(stored, max_stack, 0);
                 let got = extract_from_network(&pos, &name, take);
                 if got > 0 {
-                    let leftover = inv.give_item(named_stack(&name, got as u8).await, false).await;
+                    let leftover = inv
+                        .give_item(named_stack(&name, got as u8).await, false)
+                        .await;
                     if let Some(rest) = leftover {
                         let back = i64::from(rest.get_count().await);
                         if back > 0 {
@@ -2897,7 +3067,11 @@ async fn craft_preview(pos: &PosKey) -> Option<CraftOut> {
             None => None,
         });
     }
-    Some(CraftOut { name, count, remainders })
+    Some(CraftOut {
+        name,
+        count,
+        remainders,
+    })
 }
 
 /// Gives `count` of `name` to the player, putting what does not fit into the network and
@@ -2971,12 +3145,41 @@ async fn matrix_click(player: &Player, pos: &PosKey, slot: usize, button: u8, sh
         }
         None => {
             if let Some((n, k)) = cur {
-                let take = if button == 1 { (i64::from(k) + 1) / 2 } else { i64::from(k) };
-                inv.set_cursor_item(Some(named_stack(&n, take as u8).await)).await;
+                let take = if button == 1 {
+                    (i64::from(k) + 1) / 2
+                } else {
+                    i64::from(k)
+                };
+                inv.set_cursor_item(Some(named_stack(&n, take as u8).await))
+                    .await;
                 let left = i64::from(k) - take;
-                matrix_set(pos, slot, (left > 0).then(|| (n, left as u8)));
+                matrix_set(pos, slot, (left > 0).then_some((n, left as u8)));
             }
         }
+    }
+}
+
+/// Drag distribution: puts up to `count` of the cursor stack into an empty or matching matrix slot.
+async fn matrix_put(player: &Player, pos: &PosKey, slot: usize, count: i64) {
+    if slot >= MATRIX_SIZE || count <= 0 {
+        return;
+    }
+    let inv = player.get_inventory();
+    let Some(held) = non_empty(inv.get_cursor_item()).await else {
+        return;
+    };
+    let hn = plugin_item_id(&held).await;
+    let hc = i64::from(held.get_count().await);
+    let max = i64::from(held.get_max_count().await).max(1);
+    let have = match matrix_snapshot(pos).get(slot).cloned().flatten() {
+        None => 0,
+        Some((n, k)) if n == hn => i64::from(k),
+        Some(_) => return,
+    };
+    let put = count.min(hc).min(max - have).max(0);
+    if put > 0 {
+        matrix_set(pos, slot, Some((hn, (have + put) as u8)));
+        set_cursor_count(&inv, held, hc - put).await;
     }
 }
 
@@ -2999,7 +3202,11 @@ async fn craft_take(player: &Player, pos: &PosKey, shift: bool) {
         let Some(out) = craft_preview(pos).await else {
             break;
         };
-        let held = if shift { None } else { non_empty(inv.get_cursor_item()).await };
+        let held = if shift {
+            None
+        } else {
+            non_empty(inv.get_cursor_item()).await
+        };
         if let Some(h) = &held {
             let hn = plugin_item_id(h).await;
             let room = i64::from(h.get_max_count().await) - i64::from(h.get_count().await);
@@ -3015,7 +3222,9 @@ async fn craft_take(player: &Player, pos: &PosKey, shift: bool) {
             if let Some(Some((rn, rc))) = out.remainders.get(i) {
                 match &mut next {
                     None => next = Some((rn.clone(), *rc)),
-                    Some((nn, nc)) if nn == rn && u16::from(*nc) + u16::from(*rc) <= 64 => *nc += rc,
+                    Some((nn, nc)) if nn == rn && u16::from(*nc) + u16::from(*rc) <= 64 => {
+                        *nc += rc
+                    }
                     Some(_) => overflow.push((rn.clone(), *rc)),
                 }
             }
@@ -3031,7 +3240,8 @@ async fn craft_take(player: &Player, pos: &PosKey, shift: bool) {
                 inv.set_cursor_item(Some(h)).await;
             }
             None if !shift => {
-                inv.set_cursor_item(Some(named_stack(&out.name, out.count).await)).await;
+                inv.set_cursor_item(Some(named_stack(&out.name, out.count).await))
+                    .await;
             }
             None => give_or_store(player, pos, &out.name, i64::from(out.count)).await,
         }
@@ -3097,6 +3307,9 @@ async fn handle_craft_action(player: &Player, a: protocol::CraftAction) {
     match a.op {
         protocol::CRAFT_MATRIX_CLICK => {
             matrix_click(player, &pos, a.slot as usize, a.button, a.shift).await;
+        }
+        protocol::CRAFT_MATRIX_PUT => {
+            matrix_put(player, &pos, a.slot as usize, i64::from(a.button)).await;
         }
         protocol::CRAFT_TAKE => craft_take(player, &pos, a.shift).await,
         protocol::CRAFT_PULL => craft_pull(&pos, &a.item, a.slot).await,
