@@ -1810,6 +1810,7 @@ async fn hint_insert_failed(player: &Player, pos: &PosKey) {
     } else {
         "No network: connect this block to a Controller with Cable"
     };
+    tracing::info!(msg, "jos hint");
     player.send_system_message(TextComponent::text(msg), true);
 }
 
