@@ -1063,6 +1063,9 @@ impl EventHandler<BlockPlaceEvent> for OnPlace {
             let _ = event.update(|e| e.cancelled = true);
             return;
         }
+        for n in key.neighbors() {
+            restore_around(&ev.target_world, n.pos()).await;
+        }
         place_machine(&ev.target_world, pos, def).await;
         prime_energy_from_place(&event, pos, def);
         let pid = ev.player.get_id();
@@ -1096,7 +1099,11 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
             return;
         };
         let key = PosKey::new(&ev.target_world, pos);
-        let path = STATE.with(|s| s.borrow().machines.get(&key).map(|m| m.path));
+        let mut path = STATE.with(|s| s.borrow().machines.get(&key).map(|m| m.path));
+        if path.is_none() && def_at(&ev.target_world, pos).is_some() {
+            restore_around(&ev.target_world, pos).await;
+            path = STATE.with(|s| s.borrow().machines.get(&key).map(|m| m.path));
+        }
         if let Some(path) = path {
             if matches!(path, "grid" | "crafting_grid" | "disk_drive") && !ev.player.is_sneaking() {
                 // Always swallow the interact (vanilla would also try to use the held item),
@@ -1131,6 +1138,10 @@ impl EventHandler<BlockBreakEvent> for OnBreak {
         let pos = ev.block_pos;
         let drop_items = ev.should_drop;
         let key = PosKey::new(&ev.target_world, pos);
+        let known = STATE.with(|s| s.borrow().machines.contains_key(&key));
+        if !known && def_at(&ev.target_world, pos).is_some() {
+            restore_around(&ev.target_world, pos).await;
+        }
         let machine = STATE.with(|s| s.borrow_mut().machines.remove(&key));
         let Some(machine) = machine else {
             return;
@@ -1508,6 +1519,60 @@ async fn maybe_restore(world: &World, pos: BlockPos, type_name: &str) {
     place_machine(world, pos, def).await;
     if let Some(json) = json {
         restore_disks(world, pos, &json);
+        // place_machine wrote an empty record; save the restored disks back.
+        persist_pos(world, &key);
+    }
+}
+
+/// The Jack O'Storage block at `pos`, judged by its block state.
+fn def_at(world: &World, pos: BlockPos) -> Option<&'static BlockDef> {
+    let state = world.get_block_state_id(pos);
+    if state == 0 {
+        return None;
+    }
+    STATE.with(|s| {
+        let st = s.borrow();
+        content::BLOCKS
+            .iter()
+            .find(|d| st.blocks.get(d.name).is_some_and(|b| b.contains(state)))
+    })
+}
+
+/// Rebuilds machines after a restart. Block-entity ticks only restore ticking types
+/// (never cables), so flood-fill the connected jos blocks from `start`.
+async fn restore_around(world: &World, start: BlockPos) {
+    const LIMIT: usize = 4096;
+    let mut queue = std::collections::VecDeque::from([start]);
+    let mut seen = std::collections::HashSet::new();
+    let mut restored = 0u32;
+    while let Some(pos) = queue.pop_front() {
+        if seen.len() >= LIMIT {
+            break;
+        }
+        if !seen.insert((pos.x, pos.y, pos.z)) {
+            continue;
+        }
+        let Some(def) = def_at(world, pos) else {
+            continue;
+        };
+        let key = PosKey::new(world, pos);
+        let exists = STATE.with(|s| s.borrow().machines.contains_key(&key));
+        if !exists {
+            maybe_restore(world, pos, def.be_type).await;
+            restored += 1;
+        }
+        for n in key.neighbors() {
+            queue.push_back(n.pos());
+        }
+    }
+    if restored > 0 {
+        tracing::info!(
+            restored,
+            x = start.x,
+            y = start.y,
+            z = start.z,
+            "jos restored network blocks"
+        );
     }
 }
 
