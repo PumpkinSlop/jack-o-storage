@@ -58,10 +58,9 @@ pub fn read_jos_data(bytes: &[u8]) -> Option<String> {
                     jos = Some(val);
                 }
             }
-            COMPOUND => {
-                i = skip_compound(bytes, i)?;
+            _ => {
+                i = skip_payload(bytes, i, tag)?;
             }
-            _ => return None,
         }
     }
     jos
@@ -105,15 +104,38 @@ fn skip_compound(bytes: &[u8], mut i: usize) -> Option<usize> {
     }
 }
 
+fn read_len(bytes: &[u8], i: usize) -> Option<usize> {
+    let b = bytes.get(i..i + 4)?;
+    usize::try_from(i32::from_be_bytes([b[0], b[1], b[2], b[3]]).max(0)).ok()
+}
+
+/// Skips one tag payload of any NBT type (the host adds int x/y/z and may add more).
 fn skip_payload(bytes: &[u8], i: usize, tag: u8) -> Option<usize> {
-    match tag {
+    let end = match tag {
+        1 => i + 1,
+        2 => i + 2,
+        3 | 5 => i + 4,
+        4 | 6 => i + 8,
+        7 => i + 4 + read_len(bytes, i)?,
+        11 => i + 4 + read_len(bytes, i)?.checked_mul(4)?,
+        12 => i + 4 + read_len(bytes, i)?.checked_mul(8)?,
         STRING => {
             let (_, n) = read_java_string(&bytes[i..])?;
-            Some(i + n)
+            i + n
         }
-        COMPOUND => skip_compound(bytes, i),
-        _ => None,
-    }
+        9 => {
+            let elem = *bytes.get(i)?;
+            let count = read_len(bytes, i + 1)?;
+            let mut j = i + 5;
+            for _ in 0..count {
+                j = skip_payload(bytes, j, elem)?;
+            }
+            j
+        }
+        COMPOUND => skip_compound(bytes, i)?,
+        _ => return None,
+    };
+    (end <= bytes.len()).then_some(end)
 }
 
 #[cfg(test)]
@@ -126,5 +148,24 @@ mod tests {
         let bytes = write_be("jos:disk_drive", json);
         assert_eq!(bytes[0], COMPOUND);
         assert_eq!(read_jos_data(&bytes).as_deref(), Some(json));
+    }
+
+    #[test]
+    fn reads_host_nbt_with_int_position_tags() {
+        // Host get-block-entity-nbt: { id, x, y, z (TAG_Int), JosData }.
+        let json = r#"{"kind":"disk_drive","disks":[{"variant":"1k"}]}"#;
+        let mut o = vec![COMPOUND];
+        write_string_tag(&mut o, "id", "jos:disk_drive");
+        for (name, v) in [("x", -2i32), ("y", 67), ("z", 54)] {
+            o.push(3);
+            write_java_string(&mut o, name);
+            o.extend_from_slice(&v.to_be_bytes());
+        }
+        o.push(4);
+        write_java_string(&mut o, "l");
+        o.extend_from_slice(&7i64.to_be_bytes());
+        write_string_tag(&mut o, "JosData", json);
+        o.push(END);
+        assert_eq!(read_jos_data(&o).as_deref(), Some(json));
     }
 }

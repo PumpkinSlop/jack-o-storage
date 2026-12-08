@@ -1513,9 +1513,18 @@ async fn maybe_restore(world: &World, pos: BlockPos, type_name: &str) {
     if !expected.is_some_and(|b| b.contains(logical)) {
         return;
     }
-    let json = world
-        .get_block_entity_nbt(pos)
-        .and_then(|b| nbt::read_jos_data(&b));
+    let raw = world.get_block_entity_nbt(pos);
+    let raw_len = raw.as_ref().map_or(0, Vec::len);
+    let json = raw.and_then(|b| nbt::read_jos_data(&b));
+    tracing::info!(
+        path = def.path,
+        raw_len,
+        has_data = json.is_some(),
+        x = pos.x,
+        y = pos.y,
+        z = pos.z,
+        "jos restore"
+    );
     place_machine(world, pos, def).await;
     if let Some(json) = json {
         restore_disks(world, pos, &json);
