@@ -1423,6 +1423,27 @@ fn relink(_world: &World) {
             st.builder.initialize(&c, &conns);
         }
     });
+    refresh_drive_sources();
+}
+
+/// A drive restored with disks gets its sources before the network exists, so the network
+/// root never sees them. Re-adding each source after the link makes the root pick them up.
+fn refresh_drive_sources() {
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        for m in st.machines.values_mut() {
+            if m.container.borrow().node.network().is_none() {
+                continue;
+            }
+            let Some(comp) = &mut m.composite else {
+                continue;
+            };
+            for d in m.disks.iter().flatten() {
+                comp.remove_source(&d.handle);
+                comp.add_source(d.handle.clone());
+            }
+        }
+    });
 }
 
 fn storage_for(
@@ -1621,6 +1642,11 @@ fn restore_disks(world: &World, pos: BlockPos, json: &str) {
             if let Some(items) = d.get("items") {
                 insert_stored_items(&h, items);
             }
+            tracing::info!(
+                slot = i,
+                restored_total = h.borrow().get_all().iter().map(|a| a.amount).sum::<i64>(),
+                "jos restore disk"
+            );
             let item_name = d
                 .get("item")
                 .and_then(|x| x.as_str())
@@ -2036,6 +2062,7 @@ async fn fill_gui(inv: &Inventory, pos: &PosKey, kind: SessionKind) {
 
 async fn paint_network(inv: &Inventory, pos: &PosKey, start: u32, count: u32) {
     let items = network_items(pos);
+    tracing::debug!(kinds = items.len(), "jos paint network");
     for (i, (name, amount)) in items.into_iter().take(count as usize).enumerate() {
         let n = amount.clamp(1, 64) as u8;
         let stack = named_stack(&name, n).await;
