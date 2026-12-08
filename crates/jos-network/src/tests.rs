@@ -261,3 +261,107 @@ fn usage_defaults_match_rs2() {
     assert_eq!(u.disk_drive, PumpkinFlux(10));
     assert_eq!(u.disk_drive_per_disk, PumpkinFlux(4));
 }
+
+/// Node shaped like the plugin's: an optional storage handle, no energy.
+struct StoreNode {
+    network: std::cell::RefCell<Option<crate::graph::NetworkHandle>>,
+    storage: Option<jos_storage::StorageHandle<String>>,
+}
+
+impl StoreNode {
+    fn container(storage: Option<jos_storage::StorageHandle<String>>) -> ContainerHandle {
+        SimpleContainer::new(Rc::new(Self {
+            network: std::cell::RefCell::new(None),
+            storage,
+        }))
+    }
+}
+
+impl NetworkNode for StoreNode {
+    fn network(&self) -> Option<crate::graph::NetworkHandle> {
+        self.network.borrow().clone()
+    }
+    fn set_network(&self, network: Option<crate::graph::NetworkHandle>) {
+        *self.network.borrow_mut() = network;
+    }
+    fn storage_provider(&self) -> Option<jos_storage::StorageHandle<String>> {
+        self.storage.clone()
+    }
+}
+
+fn populated_disk(amount: i64) -> jos_storage::StorageHandle<String> {
+    let disk = ItemStorageDisk::create_default(ItemStorageVariant::OneK);
+    disk.borrow_mut()
+        .insert(&"cobblestone".to_string(), amount, Action::Execute, &EmptyActor);
+    disk
+}
+
+fn network_total(c: &ContainerHandle) -> i64 {
+    let net = c.borrow().node.network().expect("network");
+    net.with_component(|s: &StorageNetworkComponentImpl| {
+        s.get_all().iter().map(|a| a.amount).sum()
+    })
+}
+
+/// Restart order, variant 1: the drive's disks are filled before the drive joins any network,
+/// and the grid and cable are linked afterwards in a different order.
+#[test]
+fn restored_drive_filled_before_network_is_visible_to_the_network() {
+    let builder = NetworkBuilderImpl::standard();
+    let exposed = jos_storage::CompositeStorageImpl::<String>::new();
+    let drive_storage = exposed.handle();
+    let mut exposed_mut = exposed.clone();
+    jos_storage::CompositeStorage::add_source(&mut exposed_mut, populated_disk(256));
+    let drive = StoreNode::container(Some(drive_storage));
+    let cable = StoreNode::container(None);
+    let grid = StoreNode::container(None);
+    let mut conns = TestConnectionProvider::new();
+    conns.with(&[drive.clone(), cable.clone(), grid.clone()]);
+    conns.connect(&drive, &cable).connect(&cable, &grid);
+    builder.initialize(&grid, &conns);
+    builder.initialize(&cable, &conns);
+    builder.initialize(&drive, &conns);
+    assert_eq!(network_total(&grid), 256);
+    assert_eq!(network_total(&drive), 256);
+}
+
+/// Restart order, variant 2 (what the plugin does): the drive joins a network empty, then its
+/// disk is restored into the composite.
+#[test]
+fn restored_disk_added_after_drive_joined_network_is_visible() {
+    let builder = NetworkBuilderImpl::standard();
+    let exposed = jos_storage::CompositeStorageImpl::<String>::new();
+    let drive = StoreNode::container(Some(exposed.handle()));
+    let grid = StoreNode::container(None);
+    let mut conns = TestConnectionProvider::new();
+    conns.with(&[drive.clone(), grid.clone()]);
+    conns.connect(&drive, &grid);
+    builder.initialize(&drive, &conns);
+    builder.initialize(&grid, &conns);
+    let mut exposed_mut = exposed.clone();
+    jos_storage::CompositeStorage::add_source(&mut exposed_mut, populated_disk(256));
+    assert_eq!(network_total(&grid), 256);
+}
+
+/// Restart order, variant 3: each block restores into its own network first, the networks merge
+/// when the connecting cable is restored, and a disk was added to the drive before the merge.
+#[test]
+fn restored_drive_survives_a_network_merge() {
+    let builder = NetworkBuilderImpl::standard();
+    let exposed = jos_storage::CompositeStorageImpl::<String>::new();
+    let drive = StoreNode::container(Some(exposed.handle()));
+    let cable = StoreNode::container(None);
+    let grid = StoreNode::container(None);
+    let mut first = TestConnectionProvider::new();
+    first.with(&[drive.clone(), cable.clone(), grid.clone()]);
+    builder.initialize(&drive, &first);
+    builder.initialize(&grid, &first);
+    let mut exposed_mut = exposed.clone();
+    jos_storage::CompositeStorage::add_source(&mut exposed_mut, populated_disk(256));
+    let mut linked = TestConnectionProvider::new();
+    linked.with(&[drive.clone(), cable.clone(), grid.clone()]);
+    linked.connect(&drive, &cable).connect(&cable, &grid);
+    builder.initialize(&cable, &linked);
+    assert_eq!(network_total(&grid), 256);
+    assert_eq!(network_total(&drive), 256);
+}

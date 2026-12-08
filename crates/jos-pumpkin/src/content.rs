@@ -367,6 +367,27 @@ pub fn display_name(path: &str) -> &'static str {
     }
 }
 
+/// Readable label for any item id: the jos name, or the id path title-cased
+/// (`minecraft:oak_log` becomes "Oak Log").
+#[must_use]
+pub fn label_name(name: &str) -> String {
+    let known = display_name(name);
+    if known != "Unknown" {
+        return known.to_string();
+    }
+    let path = name.rsplit(':').next().unwrap_or(name);
+    path.split('_')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            c.next()
+                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// True when `name` is a registered jos block or item id.
 #[must_use]
 pub fn is_jos_id(name: &str) -> bool {
@@ -470,6 +491,8 @@ mod tests {
         assert!(item_by_name("1k_storage_disk").unwrap().disk);
         assert_eq!(display_name("jos:controller"), "Controller");
         assert_eq!(display_name("1k_storage_disk"), "Storage Disk (1k)");
+        assert_eq!(label_name("cobblestone"), "Cobblestone");
+        assert_eq!(label_name("minecraft:oak_log"), "Oak Log");
         let keys = translation_entries_en_us();
         assert!(
             keys.iter()

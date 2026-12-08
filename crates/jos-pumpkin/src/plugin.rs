@@ -1065,6 +1065,8 @@ impl EventHandler<BlockPlaceEvent> for OnPlace {
         }
         place_machine(&ev.target_world, pos, def).await;
         prime_energy_from_place(&event, pos, def);
+        // Bring back any not-yet-restored neighbours (after a restart) so they join.
+        restore_around(&ev.target_world, pos).await;
         let pid = ev.player.get_id();
         STATE.with(|s| {
             s.borrow_mut().recent_places.insert(
@@ -1096,7 +1098,12 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
             return;
         };
         let key = PosKey::new(&ev.target_world, pos);
-        let path = STATE.with(|s| s.borrow().machines.get(&key).map(|m| m.path));
+        let mut path = STATE.with(|s| s.borrow().machines.get(&key).map(|m| m.path));
+        if def_at(&ev.target_world, pos).is_some() {
+            // Also when this block is already live: its cables may not be (they never tick).
+            restore_around(&ev.target_world, pos).await;
+            path = STATE.with(|s| s.borrow().machines.get(&key).map(|m| m.path));
+        }
         if let Some(path) = path {
             if matches!(path, "grid" | "crafting_grid" | "disk_drive") && !ev.player.is_sneaking() {
                 // Always swallow the interact (vanilla would also try to use the held item),
@@ -1131,6 +1138,10 @@ impl EventHandler<BlockBreakEvent> for OnBreak {
         let pos = ev.block_pos;
         let drop_items = ev.should_drop;
         let key = PosKey::new(&ev.target_world, pos);
+        let known = STATE.with(|s| s.borrow().machines.contains_key(&key));
+        if !known && def_at(&ev.target_world, pos).is_some() {
+            restore_around(&ev.target_world, pos).await;
+        }
         let machine = STATE.with(|s| s.borrow_mut().machines.remove(&key));
         let Some(machine) = machine else {
             return;
@@ -1185,7 +1196,12 @@ impl EventHandler<PluginBlockEntityTickEvent> for OnTick {
             return;
         };
         let key = PosKey::new(&ev.target_world, ev.position);
+        let existed = STATE.with(|s| s.borrow().machines.contains_key(&key));
         maybe_restore(&ev.target_world, ev.position, &ev.type_name).await;
+        if !existed && STATE.with(|s| s.borrow().machines.contains_key(&key)) {
+            // Cables never tick, so bring back the blocks connected to this one.
+            restore_around(&ev.target_world, ev.position).await;
+        }
         tick_machine(&event, &key).await;
     }
 }
@@ -1482,7 +1498,9 @@ fn persist_nbt(world: &World, pos: BlockPos, be_type: &str, machine: &Machine) {
         "disks": disks,
     });
     let bytes = nbt::write_be(be_type, &json.to_string());
-    let _ = world.set_block_entity_nbt(pos, &bytes);
+    if let Err(e) = world.set_block_entity_nbt(pos, &bytes) {
+        tracing::warn!(error = %e, kind = machine.path, x = pos.x, y = pos.y, z = pos.z, "jos persist failed");
+    }
 }
 
 async fn maybe_restore(world: &World, pos: BlockPos, type_name: &str) {
@@ -1502,12 +1520,75 @@ async fn maybe_restore(world: &World, pos: BlockPos, type_name: &str) {
     if !expected.is_some_and(|b| b.contains(logical)) {
         return;
     }
-    let json = world
-        .get_block_entity_nbt(pos)
-        .and_then(|b| nbt::read_jos_data(&b));
+    let raw = world.get_block_entity_nbt(pos);
+    let raw_len = raw.as_ref().map_or(0, Vec::len);
+    let json = raw.and_then(|b| nbt::read_jos_data(&b));
+    tracing::info!(
+        path = def.path,
+        raw_len,
+        has_data = json.is_some(),
+        x = pos.x,
+        y = pos.y,
+        z = pos.z,
+        "jos restore"
+    );
     place_machine(world, pos, def).await;
     if let Some(json) = json {
         restore_disks(world, pos, &json);
+        // place_machine wrote an empty record; save the restored disks back.
+        persist_pos(world, &key);
+    }
+}
+
+/// The Jack O'Storage block at `pos`, judged by its block state.
+fn def_at(world: &World, pos: BlockPos) -> Option<&'static BlockDef> {
+    let state = world.get_block_state_id(pos);
+    if state == 0 {
+        return None;
+    }
+    STATE.with(|s| {
+        let st = s.borrow();
+        content::BLOCKS
+            .iter()
+            .find(|d| st.blocks.get(d.name).is_some_and(|b| b.contains(state)))
+    })
+}
+
+/// Rebuilds machines after a restart. Block-entity ticks only restore ticking types
+/// (never cables), so flood-fill the connected jos blocks from `start`.
+async fn restore_around(world: &World, start: BlockPos) {
+    const LIMIT: usize = 4096;
+    let mut queue = std::collections::VecDeque::from([start]);
+    let mut seen = std::collections::HashSet::new();
+    let mut restored = 0u32;
+    while let Some(pos) = queue.pop_front() {
+        if seen.len() >= LIMIT {
+            break;
+        }
+        if !seen.insert((pos.x, pos.y, pos.z)) {
+            continue;
+        }
+        let Some(def) = def_at(world, pos) else {
+            continue;
+        };
+        let key = PosKey::new(world, pos);
+        let exists = STATE.with(|s| s.borrow().machines.contains_key(&key));
+        if !exists {
+            maybe_restore(world, pos, def.be_type).await;
+            restored += 1;
+        }
+        for n in key.neighbors() {
+            queue.push_back(n.pos());
+        }
+    }
+    if restored > 0 {
+        tracing::info!(
+            restored,
+            x = start.x,
+            y = start.y,
+            z = start.z,
+            "jos restored network blocks"
+        );
     }
 }
 
@@ -1546,6 +1627,11 @@ fn restore_disks(world: &World, pos: BlockPos, json: &str) {
             if let Some(items) = d.get("items") {
                 insert_stored_items(&h, items);
             }
+            tracing::info!(
+                slot = i,
+                restored_total = h.borrow().get_all().iter().map(|a| a.amount).sum::<i64>(),
+                "jos restore disk"
+            );
             let item_name = d
                 .get("item")
                 .and_then(|x| x.as_str())
@@ -1721,6 +1807,26 @@ fn container_inv(be: BlockEntityType) -> Option<Inventory> {
     }
 }
 
+fn has_network(key: &PosKey) -> bool {
+    STATE.with(|s| {
+        s.borrow()
+            .machines
+            .get(key)
+            .is_some_and(|m| m.container.borrow().node.network().is_some())
+    })
+}
+
+/// Action-bar hint when an insert stored nothing: no network, or nowhere to put it.
+async fn hint_insert_failed(player: &Player, pos: &PosKey) {
+    let msg = if has_network(pos) {
+        "Storage full, or no disk: put a Storage Disk in a Disk Drive on this network"
+    } else {
+        "No network: connect this block to a Controller with Cable"
+    };
+    tracing::info!(msg, "jos hint");
+    player.send_system_message(TextComponent::text(msg), true);
+}
+
 fn take_from_network_insert(key: &PosKey, name: &str, amount: i64) -> i64 {
     let Some(amount) = transfer_amount(amount) else {
         return 0;
@@ -1890,6 +1996,9 @@ async fn open_gui(player: &Player, pos: PosKey, path: &str) {
             .retain(|k, _| !(k.high == id.high && k.low == id.low));
     });
     let screen_id = player.open_gui(gui).await;
+    if kind != SessionKind::DiskDrive && !has_network(&pos) {
+        hint_insert_failed(player, &pos).await;
+    }
     STATE.with(|s| {
         s.borrow_mut().sessions.insert(
             SessionKey {
@@ -1925,7 +2034,7 @@ async fn fill_gui(inv: &Inventory, pos: &PosKey, kind: SessionKind) {
                         .await;
                 }
             }
-            paint_network(inv, pos, 9, 18).await;
+            // The drive screen shows only its disk slots; the rest stays empty.
         }
         SessionKind::Crafting => {
             paint_network(inv, pos, 10, 26).await;
@@ -1938,15 +2047,23 @@ async fn fill_gui(inv: &Inventory, pos: &PosKey, kind: SessionKind) {
 
 async fn paint_network(inv: &Inventory, pos: &PosKey, start: u32, count: u32) {
     let items = network_items(pos);
+    tracing::debug!(kinds = items.len(), "jos paint network");
     for (i, (name, amount)) in items.into_iter().take(count as usize).enumerate() {
         let n = amount.clamp(1, 64) as u8;
         let stack = named_stack(&name, n).await;
-        let label = format!("{} x{amount}", content::display_name(&name));
+        let label = format!("{} x{amount}", content::label_name(&name));
         let _ = stack
             .set_typed_component(
                 DataComponent::CustomName,
-                TypedComponent::StringValue(label),
+                TypedComponent::TextValue(TextComponent::text(&label)),
             )
+            .await;
+        // The stack count caps at 64; the real total lives in the name and lore.
+        stack
+            .set_lore(vec![
+                TextComponent::text(&format!("Stored: {amount}")),
+                TextComponent::text("Click: take a stack. Right-click: take 1"),
+            ])
             .await;
         inv.set_item(start + i as u32, Some(stack)).await;
     }
@@ -1965,6 +2082,12 @@ async fn handle_click(
     if kind == SessionKind::DiskDrive && (0..9).contains(&slot) {
         let shift = matches!(click, ClickType::ShiftLeft | ClickType::ShiftRight);
         handle_disk_slot(player, gui_inv, &pos, slot as usize, cursor, shift).await;
+        return;
+    }
+    if kind == SessionKind::DiskDrive {
+        // Slots 9..27 are padding in the drive screen: nothing to insert or take there.
+        fill_gui(gui_inv, &pos, kind).await;
+        inv.sync();
         return;
     }
     if kind == SessionKind::Crafting && (0..9).contains(&slot) {
@@ -1990,6 +2113,9 @@ async fn handle_click(
                 let name = plugin_item_id(&item).await;
                 let inserted = take_from_network_insert(&pos, &name, amount);
                 tracing::info!(resource = %name, amount, inserted, "jos grid insert");
+                if inserted <= 0 {
+                    hint_insert_failed(player, &pos).await;
+                }
                 let remain = amount - inserted;
                 if remain <= 0 {
                     inv.set_cursor_item(None).await;
@@ -2103,6 +2229,9 @@ async fn shift_from_player(
             if let Some(amount) = transfer_amount(count) {
                 let inserted = take_from_network_insert(pos, &name, amount);
                 tracing::info!(resource = %name, amount, inserted, "jos grid insert (shift)");
+                if inserted <= 0 {
+                    hint_insert_failed(player, pos).await;
+                }
                 let remain = amount - inserted;
                 if remain <= 0 {
                     contents[storage_index] = None;
