@@ -1963,7 +1963,8 @@ async fn handle_click(
 ) {
     let inv = player.get_inventory();
     if kind == SessionKind::DiskDrive && (0..9).contains(&slot) {
-        handle_disk_slot(player, gui_inv, &pos, slot as usize, cursor).await;
+        let shift = matches!(click, ClickType::ShiftLeft | ClickType::ShiftRight);
+        handle_disk_slot(player, gui_inv, &pos, slot as usize, cursor, shift).await;
         return;
     }
     if kind == SessionKind::Crafting && (0..9).contains(&slot) {
@@ -2158,8 +2159,13 @@ async fn handle_disk_slot(
     pos: &PosKey,
     slot: usize,
     cursor: Option<ItemStack>,
+    shift: bool,
 ) {
     let inv = player.get_inventory();
+    if shift {
+        shift_disk_out(player, gui_inv, pos, slot, cursor.is_some()).await;
+        return;
+    }
     let existing = STATE.with(|s| {
         s.borrow()
             .machines
@@ -2223,6 +2229,51 @@ async fn handle_disk_slot(
         tracing::info!(slot, item = %old.item_name, "jos disk remove");
         inv.set_cursor_item(Some(disk_stack_from_slot(&old).await))
             .await;
+    }
+    fill_gui(gui_inv, pos, SessionKind::DiskDrive).await;
+    inv.sync();
+}
+
+/// Removes the disk in `slot` from the drive and takes it out of the drive.
+/// Only these two steps share state, so they are a single helper.
+fn take_disk(pos: &PosKey, slot: usize) -> Option<DiskSlot> {
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        let m = st.machines.get_mut(pos)?;
+        let removed = m.disks.get_mut(slot)?.take()?;
+        if let Some(comp) = &mut m.composite {
+            comp.remove_source(&removed.handle);
+        }
+        Some(removed)
+    })
+}
+
+/// Shift-click on a filled drive slot: the disk goes straight into the player
+/// inventory; if that is full it goes on the (empty) cursor, else it is dropped.
+async fn shift_disk_out(
+    player: &Player,
+    gui_inv: &Inventory,
+    pos: &PosKey,
+    slot: usize,
+    cursor_busy: bool,
+) {
+    let inv = player.get_inventory();
+    if let Some(old) = take_disk(pos, slot) {
+        persist_at(player, pos);
+        let stack = disk_stack_from_slot(&old).await;
+        let leftover = inv.give_item(stack, false).await;
+        let placed = match leftover {
+            None => "inventory",
+            Some(rest) if !cursor_busy => {
+                inv.set_cursor_item(Some(rest)).await;
+                "cursor"
+            }
+            Some(rest) => {
+                let _ = inv.give_item(rest, true).await;
+                "dropped"
+            }
+        };
+        tracing::info!(slot, item = %old.item_name, placed, "jos disk remove (shift)");
     }
     fill_gui(gui_inv, pos, SessionKind::DiskDrive).await;
     inv.sync();
