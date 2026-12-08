@@ -1,0 +1,543 @@
+{
+ "multipart": [
+  {
+   "when": {
+    "facing": "north"
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/base"
+   }
+  },
+  {
+   "when": {
+    "facing": "south"
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/base",
+    "y": 180
+   }
+  },
+  {
+   "when": {
+    "facing": "east"
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/base",
+    "y": 90
+   }
+  },
+  {
+   "when": {
+    "facing": "west"
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/base",
+    "y": 270
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "north"
+     },
+     {
+      "disks": "1|2|3|4|5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_0"
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "south"
+     },
+     {
+      "disks": "1|2|3|4|5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_0",
+    "y": 180
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "east"
+     },
+     {
+      "disks": "1|2|3|4|5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_0",
+    "y": 90
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "west"
+     },
+     {
+      "disks": "1|2|3|4|5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_0",
+    "y": 270
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "north"
+     },
+     {
+      "disks": "2|3|4|5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_1"
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "south"
+     },
+     {
+      "disks": "2|3|4|5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_1",
+    "y": 180
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "east"
+     },
+     {
+      "disks": "2|3|4|5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_1",
+    "y": 90
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "west"
+     },
+     {
+      "disks": "2|3|4|5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_1",
+    "y": 270
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "north"
+     },
+     {
+      "disks": "3|4|5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_2"
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "south"
+     },
+     {
+      "disks": "3|4|5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_2",
+    "y": 180
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "east"
+     },
+     {
+      "disks": "3|4|5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_2",
+    "y": 90
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "west"
+     },
+     {
+      "disks": "3|4|5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_2",
+    "y": 270
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "north"
+     },
+     {
+      "disks": "4|5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_3"
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "south"
+     },
+     {
+      "disks": "4|5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_3",
+    "y": 180
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "east"
+     },
+     {
+      "disks": "4|5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_3",
+    "y": 90
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "west"
+     },
+     {
+      "disks": "4|5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_3",
+    "y": 270
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "north"
+     },
+     {
+      "disks": "5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_4"
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "south"
+     },
+     {
+      "disks": "5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_4",
+    "y": 180
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "east"
+     },
+     {
+      "disks": "5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_4",
+    "y": 90
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "west"
+     },
+     {
+      "disks": "5|6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_4",
+    "y": 270
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "north"
+     },
+     {
+      "disks": "6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_5"
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "south"
+     },
+     {
+      "disks": "6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_5",
+    "y": 180
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "east"
+     },
+     {
+      "disks": "6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_5",
+    "y": 90
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "west"
+     },
+     {
+      "disks": "6|7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_5",
+    "y": 270
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "north"
+     },
+     {
+      "disks": "7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_6"
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "south"
+     },
+     {
+      "disks": "7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_6",
+    "y": 180
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "east"
+     },
+     {
+      "disks": "7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_6",
+    "y": 90
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "west"
+     },
+     {
+      "disks": "7|8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_6",
+    "y": 270
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "north"
+     },
+     {
+      "disks": "8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_7"
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "south"
+     },
+     {
+      "disks": "8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_7",
+    "y": 180
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "east"
+     },
+     {
+      "disks": "8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_7",
+    "y": 90
+   }
+  },
+  {
+   "when": {
+    "AND": [
+     {
+      "facing": "west"
+     },
+     {
+      "disks": "8"
+     }
+    ]
+   },
+   "apply": {
+    "model": "jos:block/disk_drive/disk_7",
+    "y": 270
+   }
+  }
+ ]
+}

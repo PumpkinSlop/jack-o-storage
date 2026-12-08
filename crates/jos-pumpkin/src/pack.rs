@@ -29,7 +29,7 @@ pub fn assets() -> Vec<Asset> {
     });
     let mut lang = String::from("{\n");
     let mut first = true;
-    for b in BLOCKS {
+    for b in BLOCKS.iter().filter(|b| !b.is_variant()) {
         if !first {
             lang.push_str(",\n");
         }
@@ -98,6 +98,17 @@ mod tests {
             a.iter()
                 .any(|x| x.path == "assets/jos/items/1k_storage_disk.json")
         );
+        // Occupied Disk Drive: multipart blockstate with one disk model per slot.
+        let drive = a
+            .iter()
+            .find(|x| x.path == "assets/jos/blockstates/disk_drive_disks.json")
+            .unwrap();
+        let drive = String::from_utf8_lossy(&drive.data);
+        for slot in 0..8 {
+            let path = format!("assets/jos/models/block/disk_drive/disk_{slot}.json");
+            assert!(a.iter().any(|x| x.path == path), "{path}");
+            assert!(drive.contains(&format!("jos:block/disk_drive/disk_{slot}")));
+        }
         let lang = a.iter().find(|x| x.path.ends_with("en_us.json")).unwrap();
         let s = String::from_utf8_lossy(&lang.data);
         assert!(s.contains("block.jos.crafting_grid"));
