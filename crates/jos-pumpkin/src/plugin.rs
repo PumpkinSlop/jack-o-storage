@@ -1492,7 +1492,9 @@ fn persist_nbt(world: &World, pos: BlockPos, be_type: &str, machine: &Machine) {
         "disks": disks,
     });
     let bytes = nbt::write_be(be_type, &json.to_string());
-    let _ = world.set_block_entity_nbt(pos, &bytes);
+    if let Err(e) = world.set_block_entity_nbt(pos, &bytes) {
+        tracing::warn!(error = %e, kind = machine.path, x = pos.x, y = pos.y, z = pos.z, "jos persist failed");
+    }
 }
 
 async fn maybe_restore(world: &World, pos: BlockPos, type_name: &str) {
@@ -2021,7 +2023,7 @@ async fn fill_gui(inv: &Inventory, pos: &PosKey, kind: SessionKind) {
                         .await;
                 }
             }
-            paint_network(inv, pos, 9, 18).await;
+            // The drive screen shows only its disk slots; the rest stays empty.
         }
         SessionKind::Crafting => {
             paint_network(inv, pos, 10, 26).await;
@@ -2061,6 +2063,12 @@ async fn handle_click(
     if kind == SessionKind::DiskDrive && (0..9).contains(&slot) {
         let shift = matches!(click, ClickType::ShiftLeft | ClickType::ShiftRight);
         handle_disk_slot(player, gui_inv, &pos, slot as usize, cursor, shift).await;
+        return;
+    }
+    if kind == SessionKind::DiskDrive {
+        // Slots 9..27 are padding in the drive screen: nothing to insert or take there.
+        fill_gui(gui_inv, &pos, kind).await;
+        inv.sync();
         return;
     }
     if kind == SessionKind::Crafting && (0..9).contains(&slot) {
