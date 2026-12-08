@@ -64,6 +64,12 @@ pub trait Network {
 }
 
 impl NetworkHandle {
+    /// Whether both handles are the same network.
+    #[must_use]
+    pub fn same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Build from a factory.
     #[must_use]
     pub fn create(factory: &ComponentMapFactory<NetworkHandle>) -> Self {

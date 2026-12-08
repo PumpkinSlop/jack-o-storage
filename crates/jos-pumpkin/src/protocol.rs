@@ -22,10 +22,82 @@ pub const CAP_PARTY: u32 = 1 << 3;
 pub const CAP_REGISTRY: u32 = 1 << 4;
 /// Caps this plugin advertises in `Welcome`.
 pub const SERVER_CAPS: u32 =
-    CAP_SCREEN | CAP_CHUNK_MAP | CAP_WIDGET_IMAGE | CAP_PARTY | CAP_REGISTRY;
+    CAP_SCREEN | CAP_CHUNK_MAP | CAP_WIDGET_IMAGE | CAP_PARTY | CAP_REGISTRY | CAP_STORAGE;
 
 /// C2S Hello.
 pub const C2S_HELLO: u32 = 0;
+/// C2S storage action from the companion storage screen.
+pub const C2S_STORAGE_ACTION: u32 = 9;
+/// S2C storage view for the companion storage screen.
+pub const S2C_STORAGE_VIEW: u32 = 9;
+/// Client draws native storage screens (Grid, Crafting Grid, Disk Drive).
+pub const CAP_STORAGE: u32 = 1 << 6;
+
+/// Screen kind in a storage view.
+pub const VIEW_GRID: u8 = 0;
+/// Crafting Grid.
+pub const VIEW_CRAFTING: u8 = 1;
+/// Disk Drive.
+pub const VIEW_DRIVE: u8 = 2;
+
+/// Storage action: take from the network (button 0 = stack, 1 = half, shift = to inventory).
+pub const ACTION_EXTRACT: u8 = 0;
+/// Storage action: put the cursor stack into the network (button 0 = all, 1 = one).
+pub const ACTION_INSERT: u8 = 1;
+
+/// One stored resource.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewEntry {
+    /// Namespaced item id.
+    pub item: String,
+    /// Amount stored.
+    pub amount: i64,
+}
+
+/// One disk slot in a drive view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewDisk {
+    /// Slot index (0-7).
+    pub slot: u8,
+    /// Stored items.
+    pub used: i64,
+    /// Capacity.
+    pub capacity: i64,
+}
+
+/// S2C storage view: everything a storage screen draws.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageView {
+    /// Container (window) id of the open chest menu this view belongs to.
+    pub container_id: u32,
+    /// VIEW_* kind.
+    pub kind: u8,
+    /// Whether the block is on a network with storage.
+    pub connected: bool,
+    /// Total stored.
+    pub used: i64,
+    /// Total capacity.
+    pub capacity: i64,
+    /// Stored resources.
+    pub entries: Vec<ViewEntry>,
+    /// Drive disks (drive views only).
+    pub disks: Vec<ViewDisk>,
+}
+
+/// C2S storage action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageAction {
+    /// Container id the client had open.
+    pub container_id: u32,
+    /// ACTION_*.
+    pub action: u8,
+    /// Item id (extract only).
+    pub item: String,
+    /// Mouse button: 0 left, 1 right.
+    pub button: u8,
+    /// Shift held.
+    pub shift: bool,
+}
 /// S2C Welcome.
 pub const S2C_WELCOME: u32 = 0;
 /// S2C Registry (config or play). Additive id 5.
@@ -138,6 +210,51 @@ pub fn encode_registry(sync: &RegistrySync) -> Vec<u8> {
         }
     }
     w.0
+}
+
+fn put_i64(w: &mut Buf, v: i64) {
+    w.u32((v as u64 >> 32) as u32);
+    w.u32(v as u64 as u32);
+}
+
+/// Encode S2C storage view.
+#[must_use]
+pub fn encode_storage_view(v: &StorageView) -> Vec<u8> {
+    let mut w = Buf::new();
+    w.varint(S2C_STORAGE_VIEW);
+    w.varint(v.container_id);
+    w.0.push(v.kind);
+    w.0.push(u8::from(v.connected));
+    put_i64(&mut w, v.used);
+    put_i64(&mut w, v.capacity);
+    w.varint(v.entries.len() as u32);
+    for e in &v.entries {
+        w.string(&e.item);
+        put_i64(&mut w, e.amount);
+    }
+    w.varint(v.disks.len() as u32);
+    for d in &v.disks {
+        w.0.push(d.slot);
+        put_i64(&mut w, d.used);
+        put_i64(&mut w, d.capacity);
+    }
+    w.0
+}
+
+/// Decode C2S storage action. `None` if not a storage action or truncated.
+#[must_use]
+pub fn decode_storage_action(data: &[u8]) -> Option<StorageAction> {
+    let mut r = Reader { data, pos: 0 };
+    if r.varint()? != C2S_STORAGE_ACTION {
+        return None;
+    }
+    Some(StorageAction {
+        container_id: r.varint()?,
+        action: r.u8()?,
+        item: r.string()?,
+        button: r.u8()?,
+        shift: r.u8()? != 0,
+    })
 }
 
 /// Decode C2S Hello. `None` if not Hello or truncated.
@@ -358,6 +475,41 @@ mod tests {
         assert_eq!(hello.mod_version, "0.1.0");
         assert_eq!(hello.capabilities, CAP_REGISTRY);
         assert!(decode_hello(&[1]).is_none());
+    }
+
+    #[test]
+    fn storage_action_decodes_java_layout() {
+        // id 9, container 3, extract, "minecraft:stone", button 1, shift
+        let mut w = Buf::new();
+        w.varint(C2S_STORAGE_ACTION);
+        w.varint(3);
+        w.0.push(ACTION_EXTRACT);
+        w.string("minecraft:stone");
+        w.0.push(1);
+        w.0.push(1);
+        let a = decode_storage_action(&w.0).unwrap();
+        assert_eq!(a.container_id, 3);
+        assert_eq!(a.item, "minecraft:stone");
+        assert_eq!(a.button, 1);
+        assert!(a.shift);
+        assert!(decode_hello(&w.0).is_none());
+    }
+
+    #[test]
+    fn storage_view_encodes_large_amounts() {
+        let v = StorageView {
+            container_id: 2,
+            kind: VIEW_GRID,
+            connected: true,
+            used: 5_000_000_000,
+            capacity: 65_536,
+            entries: vec![ViewEntry { item: "minecraft:dirt".into(), amount: 5_000_000_000 }],
+            disks: vec![],
+        };
+        let b = encode_storage_view(&v);
+        assert_eq!(b[0], 9);
+        assert_eq!(b[1], 2);
+        assert_eq!(&b[4..8], &[0, 0, 0, 1]);
     }
 
     #[test]
