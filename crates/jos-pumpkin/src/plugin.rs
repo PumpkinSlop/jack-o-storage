@@ -1224,6 +1224,9 @@ impl EventHandler<InventoryClickEvent> for OnClick {
         let Some(session) = session else {
             return;
         };
+        // The host reports an empty cursor as an air stack.
+        let cursor = non_empty(ev.cursor).await;
+        let clicked_item = non_empty(ev.clicked_item).await;
         if !in_top {
             shift_from_player(
                 &ev.player,
@@ -1231,7 +1234,7 @@ impl EventHandler<InventoryClickEvent> for OnClick {
                 &session.pos,
                 session.kind,
                 ev.slot as u32 - top,
-                ev.clicked_item,
+                clicked_item,
             )
             .await;
             STATE.with(|s| {
@@ -1250,7 +1253,7 @@ impl EventHandler<InventoryClickEvent> for OnClick {
             session.kind,
             ev.slot,
             ev.click_type,
-            ev.cursor,
+            cursor,
         )
         .await;
         STATE.with(|s| {
@@ -2025,6 +2028,15 @@ async fn handle_click(
     persist_network(&player.get_world(), &pos);
     fill_gui(gui_inv, &pos, kind).await;
     inv.sync();
+}
+
+async fn non_empty(item: Option<ItemStack>) -> Option<ItemStack> {
+    let item = item?;
+    if item.get_count().await == 0 || item.get_registry_key().await == "minecraft:air" {
+        None
+    } else {
+        Some(item)
+    }
 }
 
 fn top_size(kind: SessionKind) -> u32 {
