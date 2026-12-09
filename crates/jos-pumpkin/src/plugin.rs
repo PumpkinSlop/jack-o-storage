@@ -392,7 +392,7 @@ impl Plugin for JosPlugin {
         }) {
             tracing::warn!("jos register permission failed: {e}");
         }
-        context.register_command(jos, "jos.command");
+        context.register_command(jos, "jos.command".to_owned()).await;
         tracing::info!("jos plugin loaded");
         Ok(())
     }
