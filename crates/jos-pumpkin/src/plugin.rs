@@ -1508,7 +1508,7 @@ fn prime_energy_from_place(event: &EventRef<'_, BlockPlaceEvent>, pos: BlockPos,
     }
     let cap = STATE.with(|s| content::energy_capacity(def.path, &s.borrow().config));
     if let Ok(ev) = event.get() {
-        let _ = energy::set_storage(ev.target_world, pos, cap.get(), cap.get(), 0);
+        let _ = energy::set_storage(ev.target_world, pos, cap.get(), cap.get(), cap.get());
     }
     if def.path == "creative_controller" {
         if let Ok(ev) = event.get() {
@@ -1562,7 +1562,7 @@ fn controller_tick(event: &EventRef<'_, PluginBlockEntityTickEvent>, key: &PosKe
     if storage.is_none() {
         // Storage is not persisted by the host: recreate it (empty) after a restart.
         if let Ok(ev) = event.get() {
-            let _ = energy::set_storage(ev.target_world, key.pos(), cap, cap, 0);
+            let _ = energy::set_storage(ev.target_world, key.pos(), cap, cap, cap);
         }
     }
     let powered = if creative {
