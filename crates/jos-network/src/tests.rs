@@ -291,16 +291,18 @@ impl NetworkNode for StoreNode {
 
 fn populated_disk(amount: i64) -> jos_storage::StorageHandle<String> {
     let disk = ItemStorageDisk::create_default(ItemStorageVariant::OneK);
-    disk.borrow_mut()
-        .insert(&"cobblestone".to_string(), amount, Action::Execute, &EmptyActor);
+    disk.borrow_mut().insert(
+        &"cobblestone".to_string(),
+        amount,
+        Action::Execute,
+        &EmptyActor,
+    );
     disk
 }
 
 fn network_total(c: &ContainerHandle) -> i64 {
     let net = c.borrow().node.network().expect("network");
-    net.with_component(|s: &StorageNetworkComponentImpl| {
-        s.get_all().iter().map(|a| a.amount).sum()
-    })
+    net.with_component(|s: &StorageNetworkComponentImpl| s.get_all().iter().map(|a| a.amount).sum())
 }
 
 /// Restart order, variant 1: the drive's disks are filled before the drive joins any network,

@@ -12,6 +12,7 @@ pub mod nbt;
 pub mod pack;
 pub mod png;
 pub mod protocol;
+pub mod recipes;
 
 mod plugin;
 

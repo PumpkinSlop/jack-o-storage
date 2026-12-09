@@ -1,0 +1,8 @@
+{
+ "parent": "jos:block/all_cutout",
+ "textures": {
+  "particle": "jos:block/controller/on",
+  "all": "jos:block/controller/on",
+  "cutout": "jos:block/controller/cutouts/purple"
+ }
+}

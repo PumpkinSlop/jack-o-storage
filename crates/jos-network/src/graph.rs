@@ -64,6 +64,12 @@ pub trait Network {
 }
 
 impl NetworkHandle {
+    /// Same network (handle identity).
+    #[must_use]
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Whether both handles are the same network.
     #[must_use]
     pub fn same(&self, other: &Self) -> bool {

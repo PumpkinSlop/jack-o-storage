@@ -169,6 +169,13 @@ pub const BLOCKS: &[BlockDef] = &[
         vanilla_item: "minecraft:stone",
         color: [0x3A, 0x3A, 0x48],
     },
+    // Survival batch: appended after the drive variant so earlier ids never move.
+    mac(
+        "jos:creative_controller",
+        "creative_controller",
+        [0xC0, 0x40, 0xC0],
+        true,
+    ),
 ];
 
 /// Crafting ingredients, processors, disks.
@@ -301,6 +308,58 @@ pub const ITEMS: &[ItemDef] = &[
     ),
 ];
 
+/// Items added for survival crafting. Registered after the block items so the
+/// existing item ids stay where they are.
+pub const ITEMS_V2: &[ItemDef] = &[
+    it(
+        "jos:quartz_enriched_copper",
+        "quartz_enriched_copper",
+        "minecraft:copper_ingot",
+        [0xD8, 0x8A, 0x60],
+        false,
+    ),
+    it(
+        "jos:raw_basic_processor",
+        "raw_basic_processor",
+        "minecraft:iron_nugget",
+        [0xB0, 0xB0, 0xB0],
+        false,
+    ),
+    it(
+        "jos:raw_improved_processor",
+        "raw_improved_processor",
+        "minecraft:gold_nugget",
+        [0xE0, 0xC0, 0x40],
+        false,
+    ),
+    it(
+        "jos:raw_advanced_processor",
+        "raw_advanced_processor",
+        "minecraft:diamond",
+        [0x60, 0xD0, 0xD0],
+        false,
+    ),
+    it(
+        "jos:machine_casing",
+        "machine_casing",
+        "minecraft:iron_block",
+        [0x80, 0x80, 0x88],
+        false,
+    ),
+    it(
+        "jos:storage_housing",
+        "storage_housing",
+        "minecraft:glass_bottle",
+        [0xA0, 0xA0, 0xB0],
+        false,
+    ),
+];
+
+/// All plugin items, in registration order of their lists.
+pub fn all_items() -> impl Iterator<Item = &'static ItemDef> {
+    ITEMS.iter().chain(ITEMS_V2.iter())
+}
+
 /// Path after `jos:` for a namespaced id.
 #[must_use]
 pub fn id_path(name: &str) -> &str {
@@ -334,7 +393,7 @@ pub fn translation_entries_en_us() -> Vec<(String, String)> {
         out.push((block_translation_key(b.name), pretty.to_string()));
         out.push((item_translation_key(b.name), pretty.to_string()));
     }
-    for i in ITEMS {
+    for i in all_items() {
         out.push((
             item_translation_key(i.name),
             display_name(i.path).to_string(),
@@ -386,6 +445,13 @@ pub fn display_name(path: &str) -> &'static str {
         "wrench" => "Wrench",
         "construction_core" => "Construction Core",
         "destruction_core" => "Destruction Core",
+        "creative_controller" => "Creative Controller",
+        "quartz_enriched_copper" => "Quartz Enriched Copper",
+        "raw_basic_processor" => "Raw Basic Processor",
+        "raw_improved_processor" => "Raw Improved Processor",
+        "raw_advanced_processor" => "Raw Advanced Processor",
+        "machine_casing" => "Machine Casing",
+        "storage_housing" => "Storage Housing",
         _ => "Unknown",
     }
 }
@@ -423,16 +489,17 @@ pub fn block_by_name(name: &str) -> Option<&'static BlockDef> {
     let name = name.strip_prefix("jos:").unwrap_or(name);
     BLOCKS
         .iter()
-        .find(|b| b.path == name || b.name.ends_with(name))
+        .find(|b| b.path == name)
+        .or_else(|| BLOCKS.iter().find(|b| b.name.ends_with(name)))
 }
 
 /// Item by namespaced name or path.
 #[must_use]
 pub fn item_by_name(name: &str) -> Option<&'static ItemDef> {
     let name = name.strip_prefix("jos:").unwrap_or(name);
-    ITEMS
-        .iter()
-        .find(|i| i.path == name || i.name.ends_with(name))
+    all_items()
+        .find(|i| i.path == name)
+        .or_else(|| all_items().find(|i| i.name.ends_with(name)))
 }
 
 /// Kit given by `/jos kit`.
@@ -493,7 +560,7 @@ pub fn disk_variant(path: &str) -> Option<ItemStorageVariant> {
 /// Energy buffer size at a machine (controller uses config capacity).
 #[must_use]
 pub fn energy_capacity(path: &str, config: &EnergyConfig) -> PumpkinFlux {
-    if path == "controller" {
+    if path == "controller" || path == "creative_controller" {
         config.controller.capacity
     } else {
         let use_tick = usage_for(path, config);
@@ -510,9 +577,11 @@ mod tests {
         assert!(block_by_name("jos:controller").is_some());
         assert!(block_by_name("crafting_grid").is_some());
         assert_eq!(block_by_name("cable").unwrap().fallback, Fallback::Cable);
-        assert_eq!(BLOCKS.len(), 19);
-        assert_eq!(BLOCKS.last().unwrap().name, DISK_DRIVE_DISKS);
-        assert!(BLOCKS.last().unwrap().is_variant());
+        assert_eq!(BLOCKS.len(), 20);
+        assert_eq!(BLOCKS[18].name, DISK_DRIVE_DISKS);
+        assert!(BLOCKS[18].is_variant());
+        assert_eq!(BLOCKS.last().unwrap().name, "jos:creative_controller");
+        assert_eq!(ITEMS.len(), 18, "append new items to ITEMS_V2, not ITEMS");
         assert!(item_by_name("1k_storage_disk").unwrap().disk);
         assert_eq!(display_name("jos:controller"), "Controller");
         assert_eq!(display_name("1k_storage_disk"), "Storage Disk (1k)");
@@ -535,7 +604,7 @@ mod tests {
             assert!(b.name.starts_with("jos:"));
             assert!(b.is_variant() || b.be_type == b.name);
         }
-        for i in ITEMS {
+        for i in all_items() {
             assert_eq!(i.item_model, i.name);
         }
     }

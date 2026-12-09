@@ -1,6 +1,6 @@
 //! Java resource-pack assets for Jack O'Storage models and textures.
 
-use crate::content::{BLOCKS, ITEMS};
+use crate::content::{BLOCKS, all_items};
 
 /// One pack file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,7 +43,7 @@ pub fn assets() -> Vec<Asset> {
             lang.push_str(&format!(",\n  \"gui.jos.{}\": \"{}\"", b.path, pretty));
         }
     }
-    for i in ITEMS {
+    for i in all_items() {
         lang.push_str(",\n");
         lang.push_str(&format!(
             "  \"item.jos.{}\": \"{}\"",
