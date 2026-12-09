@@ -1,0 +1,8 @@
+{
+ "parent": "minecraft:block/cube_column",
+ "textures": {
+  "particle": "jos:block/machine_casing/side",
+  "end": "jos:block/machine_casing/end",
+  "side": "jos:block/machine_casing/side"
+ }
+}

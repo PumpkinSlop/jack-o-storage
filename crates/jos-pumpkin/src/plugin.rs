@@ -91,6 +91,8 @@ struct PluginState {
     registry: RegistrySync,
     machines: HashMap<PosKey, Machine>,
     sessions: HashMap<SessionKey, Session>,
+    /// Controller -> paid for its network last tick.
+    powered: HashMap<PosKey, bool>,
     companions: HashSet<(u64, u64)>,
     /// Players whose client draws the native storage screens (CAP_STORAGE).
     storage_ui: HashSet<(u64, u64)>,
@@ -118,6 +120,7 @@ impl PluginState {
             },
             machines: HashMap::new(),
             sessions: HashMap::new(),
+            powered: HashMap::new(),
             companions: HashSet::new(),
             storage_ui: HashSet::new(),
             recipes: None,
@@ -339,6 +342,8 @@ impl Plugin for JosPlugin {
 
     async fn on_load(&self, context: Context) -> Result<()> {
         register_content()?;
+        let recipes = crate::recipes::register(&context).await;
+        tracing::info!(recipes, "jos recipes registered");
         build_pack().await?;
         context.register_event_handler::<PlayerConfigureEvent, _>(
             OnConfigure,
@@ -392,7 +397,9 @@ impl Plugin for JosPlugin {
         }) {
             tracing::warn!("jos register permission failed: {e}");
         }
-        context.register_command(jos, "jos.command".to_owned()).await;
+        context
+            .register_command(jos, "jos.command".to_owned())
+            .await;
         tracing::info!("jos plugin loaded");
         Ok(())
     }
@@ -666,6 +673,15 @@ fn register_content() -> Result<()> {
         block_content::set_block_item(b.name, b.name)
             .map_err(|e| format!("block-item link {}: {e}", b.name))?;
     }
+    // Survival items: after the block items so the earlier item ids stay put.
+    for i in content::ITEMS_V2 {
+        item_content::register_item(&ItemDefinition {
+            key: i.name.into(),
+            components: vec![],
+            max_stack_size: i.disk.then_some(1),
+        })
+        .map_err(|e| format!("item {}: {e}", i.name))?;
+    }
     let entries = block_content::get_registered_blocks();
     STATE.with(|s| {
         let mut st = s.borrow_mut();
@@ -690,12 +706,17 @@ fn register_content() -> Result<()> {
                 properties: vec![],
             });
         }
-        for name in content::ITEMS.iter().map(|i| i.name).chain(
-            content::BLOCKS
-                .iter()
-                .filter(|b| !b.is_variant())
-                .map(|b| b.name),
-        ) {
+        for name in content::ITEMS
+            .iter()
+            .map(|i| i.name)
+            .chain(
+                content::BLOCKS
+                    .iter()
+                    .filter(|b| !b.is_variant())
+                    .map(|b| b.name),
+            )
+            .chain(content::ITEMS_V2.iter().map(|i| i.name))
+        {
             st.registry.items.push(RegistryItem {
                 name: name.to_string(),
                 vanilla_base: name.to_string(),
@@ -1169,7 +1190,11 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
                 // but open at most once per click: the event fires per hand, held right-click
                 // repeats every 4 ticks, and the click that placed the block lands on it too.
                 if should_open(&ev.player, &key) {
-                    open_gui(&ev.player, key, path).await;
+                    if path != "disk_drive" && !is_online(&key) {
+                        offline_hint(&ev.player, &key);
+                    } else {
+                        open_gui(&ev.player, key, path).await;
+                    }
                 }
                 let _ = event.update(|e| e.cancelled = true);
                 return;
@@ -1477,15 +1502,123 @@ async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
 }
 
 fn prime_energy_from_place(event: &EventRef<'_, BlockPlaceEvent>, pos: BlockPos, def: &BlockDef) {
+    // RS2 rules: only the controller holds energy; machines draw from it each tick.
+    if !is_controller(def.path) {
+        return;
+    }
     let cap = STATE.with(|s| content::energy_capacity(def.path, &s.borrow().config));
     if let Ok(ev) = event.get() {
-        let _ = energy::set_storage(ev.target_world, pos, cap.get(), cap.get(), cap.get());
+        let _ = energy::set_storage(ev.target_world, pos, cap.get(), cap.get(), 0);
     }
-    if def.path == "controller" {
+    if def.path == "creative_controller" {
         if let Ok(ev) = event.get() {
             let _ = energy::insert(ev.target_world, pos, cap.get());
         }
     }
+}
+
+fn is_controller(path: &str) -> bool {
+    matches!(path, "controller" | "creative_controller")
+}
+
+/// Per-tick energy the controller's network needs (RS2: every node draws from the controller).
+fn network_usage(ctrl: &PosKey) -> i64 {
+    STATE.with(|s| {
+        let st = s.borrow();
+        let Some(net) = st
+            .machines
+            .get(ctrl)
+            .and_then(|m| m.container.borrow().node.network())
+        else {
+            return 0;
+        };
+        let per_disk = st.config.usage.disk_drive_per_disk.get();
+        st.machines
+            .iter()
+            .filter(|(k, m)| {
+                *k != ctrl
+                    && !is_controller(m.path)
+                    && m.container
+                        .borrow()
+                        .node
+                        .network()
+                        .is_some_and(|n| n.ptr_eq(&net))
+            })
+            .map(|(_, m)| {
+                let disks = m.disks.iter().filter(|d| d.is_some()).count() as i64;
+                m.usage.get() + disks * per_disk
+            })
+            .sum()
+    })
+}
+
+/// Controller tick: pay for the network out of the buffer; empty buffer = offline network.
+fn controller_tick(event: &EventRef<'_, PluginBlockEntityTickEvent>, key: &PosKey, creative: bool) {
+    let cap = STATE.with(|s| s.borrow().config.controller.capacity.get());
+    let storage = event
+        .get()
+        .ok()
+        .and_then(|ev| energy::get_storage(ev.target_world, key.pos()));
+    if storage.is_none() {
+        // Storage is not persisted by the host: recreate it (empty) after a restart.
+        if let Ok(ev) = event.get() {
+            let _ = energy::set_storage(ev.target_world, key.pos(), cap, cap, 0);
+        }
+    }
+    let powered = if creative {
+        if let Ok(ev) = event.get() {
+            let _ = energy::insert(ev.target_world, key.pos(), cap);
+        }
+        true
+    } else {
+        let usage = network_usage(key);
+        let stored = storage.map(|s| s.stored).unwrap_or(0);
+        if usage > 0 {
+            event
+                .get()
+                .ok()
+                .and_then(|ev| energy::extract(ev.target_world, key.pos(), usage).ok())
+                .unwrap_or(0)
+                >= usage
+        } else {
+            stored > 0
+        }
+    };
+    STATE.with(|s| {
+        s.borrow_mut().powered.insert(key.clone(), powered);
+    });
+}
+
+/// True when this block's network has a powered controller.
+fn is_online(key: &PosKey) -> bool {
+    STATE.with(|s| {
+        let st = s.borrow();
+        let Some(net) = st
+            .machines
+            .get(key)
+            .and_then(|m| m.container.borrow().node.network())
+        else {
+            return false;
+        };
+        st.machines.iter().any(|(k, m)| {
+            is_controller(m.path)
+                && st.powered.get(k).copied().unwrap_or(false)
+                && m.container
+                    .borrow()
+                    .node
+                    .network()
+                    .is_some_and(|n| n.ptr_eq(&net))
+        })
+    })
+}
+
+fn offline_hint(player: &Player, key: &PosKey) {
+    let msg = if has_network(key) {
+        "Network offline: the Controller has no energy (feed it with a Stirling Dynamo)"
+    } else {
+        "No network: connect this block to a Controller with Cable"
+    };
+    player.send_system_message(TextComponent::text(msg), true);
 }
 
 fn relink(_world: &World) {
@@ -1831,46 +1964,16 @@ fn restore_disks(world: &World, pos: BlockPos, json: &str) {
 }
 
 async fn tick_machine(event: &EventRef<'_, PluginBlockEntityTickEvent>, key: &PosKey) {
-    let (path, usage, controller) = STATE.with(|s| {
-        let st = s.borrow();
-        let Some(m) = st.machines.get(key) else {
-            return (None, PumpkinFlux::ZERO, None);
-        };
-        let controller = st.machines.iter().find_map(|(k, o)| {
-            if o.path == "controller" && k.world == key.world {
-                Some(k.pos())
-            } else {
-                None
-            }
-        });
-        (Some(m.path), m.usage, controller)
-    });
+    let path = STATE.with(|s| s.borrow().machines.get(key).map(|m| m.path));
     let Some(path) = path else {
         return;
     };
-    if path != "controller" {
-        if let Some(cpos) = controller {
-            if usage.get() > 0 {
-                if let Ok(ev) = event.get() {
-                    let _ = energy::transfer(ev.target_world, cpos, key.pos(), usage.get());
-                }
-            }
-        }
-        if let Ok(ev) = event.get() {
-            let _ = energy::extract(ev.target_world, key.pos(), usage.get());
-        }
-    } else {
-        let stored = event
-            .get()
-            .ok()
-            .and_then(|ev| energy::get_storage(ev.target_world, key.pos()))
-            .map(|s| s.stored)
-            .unwrap_or(0);
-        if stored < 100 {
-            if let Ok(ev) = event.get() {
-                let _ = energy::insert(ev.target_world, key.pos(), 1000);
-            }
-        }
+    if is_controller(path) {
+        controller_tick(event, key, path == "creative_controller");
+        return;
+    }
+    if !matches!(path, "importer" | "exporter") || !is_online(key) {
+        return;
     }
     let Ok(ev) = event.get() else {
         return;
@@ -2906,6 +3009,10 @@ async fn handle_storage_action(player: &Player, a: protocol::StorageAction) {
         return;
     };
     if kind == SessionKind::DiskDrive {
+        return;
+    }
+    if !is_online(&pos) {
+        offline_hint(player, &pos);
         return;
     }
     let inv = player.get_inventory();
