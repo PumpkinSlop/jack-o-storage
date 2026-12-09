@@ -93,6 +93,10 @@ struct PluginState {
     sessions: HashMap<SessionKey, Session>,
     /// Controller -> paid for its network last tick.
     powered: HashMap<PosKey, bool>,
+    /// Energy read back from a saved controller, applied on its next tick.
+    pending_energy: HashMap<PosKey, i64>,
+    /// Controller -> (ticks since last save, last saved energy).
+    saved_energy: HashMap<PosKey, (u32, i64)>,
     companions: HashSet<(u64, u64)>,
     /// Players whose client draws the native storage screens (CAP_STORAGE).
     storage_ui: HashSet<(u64, u64)>,
@@ -121,6 +125,8 @@ impl PluginState {
             machines: HashMap::new(),
             sessions: HashMap::new(),
             powered: HashMap::new(),
+            pending_energy: HashMap::new(),
+            saved_energy: HashMap::new(),
             companions: HashSet::new(),
             storage_ui: HashSet::new(),
             recipes: None,
@@ -1565,6 +1571,18 @@ fn controller_tick(event: &EventRef<'_, PluginBlockEntityTickEvent>, key: &PosKe
             let _ = energy::set_storage(ev.target_world, key.pos(), cap, cap, cap);
         }
     }
+    let pending = STATE.with(|s| s.borrow_mut().pending_energy.remove(key));
+    if let Some(e) = pending {
+        if let Ok(ev) = event.get() {
+            let _ = energy::insert(ev.target_world, key.pos(), e);
+        }
+    }
+    let storage = event
+        .get()
+        .ok()
+        .and_then(|ev| energy::get_storage(ev.target_world, key.pos()))
+        .or(storage);
+    save_controller_energy(event, key, storage.map_or(0, |s| s.stored), creative);
     let powered = if creative {
         if let Ok(ev) = event.get() {
             let _ = energy::insert(ev.target_world, key.pos(), cap);
@@ -1587,6 +1605,44 @@ fn controller_tick(event: &EventRef<'_, PluginBlockEntityTickEvent>, key: &PosKe
     STATE.with(|s| {
         s.borrow_mut().powered.insert(key.clone(), powered);
     });
+}
+
+/// Saves the controller's buffer into its block entity every 100 ticks when it changed, so a
+/// restart keeps the energy.
+fn save_controller_energy(
+    event: &EventRef<'_, PluginBlockEntityTickEvent>,
+    key: &PosKey,
+    stored: i64,
+    creative: bool,
+) {
+    if creative {
+        return;
+    }
+    let due = STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        let e = st.saved_energy.entry(key.clone()).or_insert((0, -1));
+        e.0 += 1;
+        if e.0 >= 100 && e.1 != stored {
+            *e = (0, stored);
+            true
+        } else {
+            if e.0 >= 100 {
+                e.0 = 0;
+            }
+            false
+        }
+    });
+    if !due {
+        return;
+    }
+    let Ok(ev) = event.get() else {
+        return;
+    };
+    let json = serde_json::json!({ "kind": "controller", "energy": stored });
+    let bytes = nbt::write_be("jos:controller", &json.to_string());
+    if let Err(e) = ev.target_world.set_block_entity_nbt(key.pos(), &bytes) {
+        tracing::warn!(error = %e, "jos controller energy save failed");
+    }
 }
 
 /// True when this block's network has a powered controller.
@@ -1900,6 +1956,13 @@ fn restore_disks(world: &World, pos: BlockPos, json: &str) {
         return;
     };
     let key = PosKey::new(world, pos);
+    if let Some(e) = v.get("energy").and_then(serde_json::Value::as_i64) {
+        if e > 0 {
+            STATE.with(|s| {
+                s.borrow_mut().pending_energy.insert(key.clone(), e);
+            });
+        }
+    }
     STATE.with(|s| {
         let mut st = s.borrow_mut();
         let config = st.config.clone();
