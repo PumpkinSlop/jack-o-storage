@@ -3109,8 +3109,7 @@ async fn handle_storage_action(player: &Player, a: protocol::StorageAction) {
                 .to_string();
             let stored = network_items(&pos)
                 .into_iter()
-                .find(|(n, _)| *n == name || namespaced(n) == a.item)
-                .map(|(n, amt)| (n, amt));
+                .find(|(n, _)| *n == name || namespaced(n) == a.item);
             let Some((name, stored)) = stored else {
                 send_storage_view(player, screen_id).await;
                 return;
@@ -3230,17 +3229,14 @@ async fn craft_preview(pos: &PosKey) -> Option<CraftOut> {
     }
     let m = rm.match_crafting(3, 3, grid).await?;
     let name = plugin_item_id(&m.output).await;
-    let count = u8::try_from(m.output.get_count().await).unwrap_or(1);
+    let count = m.output.get_count().await;
     if count == 0 {
         return None;
     }
     let mut remainders = Vec::with_capacity(MATRIX_SIZE);
     for r in m.remainders {
         remainders.push(match non_empty(r).await {
-            Some(st) => Some((
-                plugin_item_id(&st).await,
-                u8::try_from(st.get_count().await).unwrap_or(1),
-            )),
+            Some(st) => Some((plugin_item_id(&st).await, st.get_count().await)),
             None => None,
         });
     }
