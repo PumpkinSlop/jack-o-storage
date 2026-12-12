@@ -89,10 +89,10 @@ Resource identity is generic (`Clone + Eq + Hash`) so fluids can land later with
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
-cargo build -p jos-pumpkin --target wasm32-wasip2 --release
+cargo build -p jos-pumpkin --target wasm32-wasip3 --release
 ```
 
-Requires Rust 1.97+ (CI uses stable + `wasm32-wasip2`). Plugin `.wasm` lives in `artifacts/jos_pumpkin.wasm`.
+Requires Rust 1.97+ (CI uses stable + `wasm32-wasip3`). Plugin `.wasm` lives in `artifacts/jos_pumpkin.wasm`.
 
 Drop `artifacts/jos_pumpkin.wasm` into the Pumpkin server `plugins/` folder (fork `master` @ `b3e32320f` or later).
 
