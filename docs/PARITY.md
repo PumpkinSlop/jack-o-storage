@@ -43,7 +43,7 @@ Do not file Pumpkin-MC/Pumpkin issues from this work.
 | composite + priorities | `jos-storage::composite` | done | |
 | tracked storage | `jos-storage::tracked` | done | |
 | root storage | `jos-storage::root` | done | |
-| `ExternalStorage` | `jos-storage::external` + plugin tick | partial | Facing chest is a network source. Tick flushes cache→chest when the grid changed it, else pulls chest→cache. Filter applies. Chest size not a hard insert cap (overflow stays in the cache). |
+| `ExternalStorage` | `jos-storage::external` + plugin tick | partial | Facing chest is a network source. Insert is capped by simulated chest free slots (remainder walks other composite sources). Tick merges cache Δ and chest Δ vs last (extracts clamped to what exists), then writes the fitted chest. Filter applies. |
 | fluids | generic `Resource` only | missing | No fluid host API in jos. |
 
 ## Network graph
@@ -67,7 +67,7 @@ Do not file Pumpkin-MC/Pumpkin issues from this work.
 | RS2 | jos | Status | Notes |
 | --- | --- | --- | --- |
 | interface | `jos:interface` | partial | 6-way import+export + filter GUI. No fluid, no crafting pattern, no redstone pulse. |
-| external storage | `jos:external_storage` | partial | Live write-through to the facing chest (tick-scoped; `Storage` is sync, host inventory is async). Filter applies. |
+| external storage | `jos:external_storage` | partial | Live write-through to the facing chest (tick-scoped; `Storage` is sync, host inventory is async). Insert cap = chest free slots; same-tick player/hopper vs grid edits merge by delta. Filter applies. |
 | detector | `jos:detector` | partial | Filter + amount + compare (`>=` `>` `=` `<` `<=`). Result stored; **no redstone output** — **blocked-by-platform** (R1). Shape already slab+pole. |
 | constructor | `jos:constructor` | partial | Places one matching network item as a default-state block on the facing air cell. Speed upgrades retry the same cell (only one air). No replacements, no entity place. |
 | destructor | `jos:destructor` | partial | Breaks the facing block into the network (no vanilla drops) if insert succeeds. Speed retries. Skips air, jos machines, liquids. No silk/fortune. |
@@ -112,9 +112,8 @@ Do not file Pumpkin-MC/Pumpkin issues from this work.
 
 1. Detector redstone — **blocked-by-platform** until custom blocks can emit power.
 2. Grid search box on the chest GUI — **blocked-by-platform** on vanilla Generic9x6 (`/jos search` works).
-3. External storage: chest slot cap on insert (overflow currently stays in the cache).
-4. Fortune/silk/regulator/range upgrades; autocrafting monitor; processing patterns.
-5. Fluids when a host fluid API exists.
+3. Fortune/silk/regulator/range upgrades; autocrafting monitor; processing patterns.
+4. Fluids when a host fluid API exists.
 
 ## What this repo will not do
 

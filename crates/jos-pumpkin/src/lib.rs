@@ -9,6 +9,7 @@
 #![deny(missing_docs)]
 
 pub mod content;
+mod external;
 #[macro_use]
 pub mod global;
 pub mod logic;

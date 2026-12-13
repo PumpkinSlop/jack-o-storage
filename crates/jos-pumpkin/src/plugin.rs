@@ -14,8 +14,7 @@ use jos_network::{
 use jos_resource::FilterMode;
 use jos_storage::{
     CompositeStorage, CompositeStorageImpl, EmptyActor, ExternalStorage, ItemStorageDisk,
-    ItemStorageVariant, NoopExternalListener, Storage, StorageHandle, StorageImpl,
-    handle as storage_handle,
+    ItemStorageVariant, NoopExternalListener, Storage, StorageHandle, handle as storage_handle,
 };
 use pumpkin_plugin_api::commands::CommandHandler;
 use pumpkin_plugin_api::config_phase;
@@ -52,6 +51,7 @@ use pumpkin_plugin_api::{
 };
 
 use crate::content::{self, BlockDef, Fallback};
+use crate::external::{self, ChestBoundStorage, ChestSim, ChestSlot};
 use crate::logic::{self, CompareMode};
 use crate::nbt;
 use crate::pack;
@@ -247,6 +247,8 @@ struct Machine {
     upgrades: Vec<Option<String>>,
     /// Last external-storage flush (name, amount) written to the facing chest.
     external_flush: Vec<(String, i64)>,
+    /// Shared chest layout that caps [`ChestBoundStorage`] insert.
+    external_layout: Option<Rc<RefCell<ChestSim>>>,
     /// Autocrafter encoded pattern JSON (9 slots).
     patterns: Vec<Option<String>>,
 }
@@ -1666,7 +1668,7 @@ async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
     }
     let _ = world.set_plugin_block_entity(pos, def.be_type);
     let usage = content::usage_for(def.path, &config);
-    let (composite, storage) = storage_for(def.path, &config);
+    let (composite, storage, external_layout) = storage_for(def.path, &config);
     let node = JosNode {
         network: RefCell::new(None),
         storage: storage.clone(),
@@ -1697,6 +1699,7 @@ async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
         monitor: None,
         upgrades: vec![None; logic::UPGRADE_SLOTS],
         external_flush: Vec::new(),
+        external_layout,
         patterns: if def.path == "autocrafter" {
             vec![None; logic::PATTERN_SLOTS]
         } else {
@@ -2013,20 +2016,23 @@ fn storage_for(
 ) -> (
     Option<CompositeStorageImpl<String>>,
     Option<StorageHandle<String>>,
+    Option<Rc<RefCell<ChestSim>>>,
 ) {
     match path {
         "disk_drive" | "disk_interface" => {
             let exposed = CompositeStorageImpl::new();
             let handle = exposed.handle();
-            (Some(exposed), Some(handle))
+            (Some(exposed), Some(handle), None)
         }
         "1k_storage_block" => (
             None,
             Some(ItemStorageDisk::create(ItemStorageVariant::OneK, config)),
+            None,
         ),
         "4k_storage_block" => (
             None,
             Some(ItemStorageDisk::create(ItemStorageVariant::FourK, config)),
+            None,
         ),
         "16k_storage_block" => (
             None,
@@ -2034,6 +2040,7 @@ fn storage_for(
                 ItemStorageVariant::SixteenK,
                 config,
             )),
+            None,
         ),
         "64k_storage_block" => (
             None,
@@ -2041,18 +2048,21 @@ fn storage_for(
                 ItemStorageVariant::SixtyFourK,
                 config,
             )),
+            None,
         ),
         "external_storage" => {
-            let inner = storage_handle(StorageImpl::new());
+            let layout = Rc::new(RefCell::new(ChestSim::vanilla_chest()));
+            let bound = ChestBoundStorage::new(layout.clone());
             (
                 None,
                 Some(storage_handle(ExternalStorage::wrapping(
-                    inner,
+                    storage_handle(bound),
                     Box::new(NoopExternalListener),
                 ))),
+                Some(layout),
             )
         }
-        _ => (None, None),
+        _ => (None, None, None),
     }
 }
 
@@ -2571,12 +2581,6 @@ fn tick_detector(key: &PosKey) {
     tracing::debug!(stored, amount, on, "jos detector");
 }
 
-fn sorted_amounts(items: &[(String, i64)]) -> Vec<(String, i64)> {
-    let mut v = items.to_vec();
-    v.sort_by(|a, b| a.0.cmp(&b.0));
-    v
-}
-
 fn storage_snapshot(key: &PosKey) -> Vec<(String, i64)> {
     STATE.with(|s| {
         s.borrow()
@@ -2595,80 +2599,84 @@ fn storage_snapshot(key: &PosKey) -> Vec<(String, i64)> {
     })
 }
 
-fn replace_storage(key: &PosKey, items: &[(String, i64)]) {
+fn sync_storage_to(key: &PosKey, items: &[(String, i64)]) {
     STATE.with(|s| {
         let st = s.borrow();
         let Some(h) = st.machines.get(key).and_then(|m| m.storage.clone()) else {
             return;
         };
         drop(st);
-        let current = h.borrow().get_all();
-        for ra in current {
-            if ra.amount > 0 {
-                h.borrow_mut()
-                    .extract(&ra.resource, ra.amount, Action::Execute, &EmptyActor);
+        let current: HashMap<String, i64> = h
+            .borrow()
+            .get_all()
+            .into_iter()
+            .filter(|ra| ra.amount > 0)
+            .map(|ra| (ra.resource, ra.amount))
+            .collect();
+        let wanted: HashMap<String, i64> = items.iter().filter(|(_, a)| *a > 0).cloned().collect();
+        for (n, old) in &current {
+            let new = wanted.get(n).copied().unwrap_or(0);
+            if old > &new {
+                if let Some(d) = transfer_amount(old - new) {
+                    h.borrow_mut().extract(n, d, Action::Execute, &EmptyActor);
+                }
             }
         }
-        for (n, a) in items {
-            if let Some(a) = transfer_amount(*a) {
-                h.borrow_mut()
-                    .insert(&n.to_string(), a, Action::Execute, &EmptyActor);
+        for (n, new) in items {
+            let old = current.get(n).copied().unwrap_or(0);
+            if *new > old {
+                if let Some(d) = transfer_amount(*new - old) {
+                    h.borrow_mut().insert(n, d, Action::Execute, &EmptyActor);
+                }
             }
         }
     });
 }
 
-async fn chest_allowed(inv: &Inventory, key: &PosKey) -> Vec<(String, i64)> {
-    let mut map: HashMap<String, i64> = HashMap::new();
-    for slot in 0..inv.get_size() {
-        let Some(item) = inv.get_item(slot) else {
+async fn read_chest_sim(inv: &Inventory, key: &PosKey) -> ChestSim {
+    let size = inv.get_size() as usize;
+    let mut sim = ChestSim::empty(size, external::DEFAULT_MAX_STACK);
+    for (i, slot) in sim.slots.iter_mut().enumerate() {
+        let Some(item) = inv.get_item(i as u32) else {
             continue;
         };
         let name = plugin_item_id(&item).await;
-        if !machine_allows(key, &name) {
+        let count = i64::from(item.get_count().await);
+        if count <= 0 {
             continue;
         }
-        let n = i64::from(item.get_count().await);
-        *map.entry(name).or_insert(0) += n;
+        let max = i64::from(item.get_max_count().await).max(1);
+        let blocked = !machine_allows(key, &name);
+        *slot = ChestSlot {
+            item: Some(name),
+            count,
+            max_stack: max,
+            blocked,
+        };
     }
-    map.into_iter().filter(|(_, a)| *a > 0).collect()
+    sim
 }
 
-async fn write_chest_from_cache(inv: &Inventory, key: &PosKey, cache: &[(String, i64)]) {
-    let size = inv.get_size();
-    let mut keep: Vec<(u32, ItemStack)> = Vec::new();
-    for slot in 0..size {
-        let Some(item) = inv.get_item(slot) else {
+async fn write_chest_from_sim(inv: &Inventory, sim: &ChestSim) {
+    let size = (inv.get_size() as usize).min(sim.slots.len());
+    for (i, slot) in sim.slots.iter().enumerate().take(size) {
+        if slot.blocked {
             continue;
-        };
-        let name = plugin_item_id(&item).await;
-        if !machine_allows(key, &name) {
-            keep.push((slot, item));
         }
-    }
-    inv.clear().await;
-    for (slot, item) in keep {
-        inv.set_item(slot, Some(item)).await;
-    }
-    for (name, amount) in cache {
-        let mut left = *amount;
-        while left > 0 {
-            let n = left.min(64) as u8;
-            let leftover = inv.add_item(named_stack(name, n).await).await;
-            let unplaced = match leftover {
-                Some(s) => i64::from(s.get_count().await),
-                None => 0,
-            };
-            left -= i64::from(n) - unplaced;
-            if unplaced > 0 {
-                break;
+        let stack = match (&slot.item, slot.count) {
+            (Some(name), n) if n > 0 => {
+                let n = n.min(slot.max_stack).clamp(1, 255) as u8;
+                Some(named_stack(name, n).await)
             }
-        }
+            _ => None,
+        };
+        inv.set_item(i as u32, stack).await;
     }
 }
 
-/// Facing chest is a live network source: grid insert/extract hits the cache;
-/// this tick flushes cache→chest or pulls chest→cache.
+/// Facing chest is a live network source: grid insert/extract hits the cache
+/// (insert capped by simulated free slots). This tick merges cache Δ and chest Δ
+/// vs last, writes the fitted result, and routes overflow to other storage.
 async fn tick_external(world: &World, key: &PosKey) {
     let Some(dest) = facing_neighbor(world, key) else {
         return;
@@ -2677,29 +2685,31 @@ async fn tick_external(world: &World, key: &PosKey) {
     let Some(inv) = be.and_then(container_inv) else {
         return;
     };
-    let chest = sorted_amounts(&chest_allowed(&inv, key).await);
-    let cache = sorted_amounts(&storage_snapshot(key));
+    let world_sim = read_chest_sim(&inv, key).await;
+    let chest = world_sim.allowed_totals();
+    let cache = external::amounts_from_pairs(&storage_snapshot(key));
     let last = STATE.with(|s| {
         s.borrow()
             .machines
             .get(key)
-            .map(|m| sorted_amounts(&m.external_flush))
+            .map(|m| external::amounts_from_pairs(&m.external_flush))
             .unwrap_or_default()
     });
-    if cache != last {
-        write_chest_from_cache(&inv, key, &cache).await;
-        STATE.with(|s| {
-            if let Some(m) = s.borrow_mut().machines.get_mut(key) {
-                m.external_flush = cache;
+    let merged = external::reconcile_external(&last, &cache, &chest);
+    let (write_sim, fitted, overflow) = external::fit_into_chest(&world_sim, &merged);
+    let fitted_pairs = external::pairs_from_amounts(&fitted);
+    sync_storage_to(key, &fitted_pairs);
+    STATE.with(|s| {
+        if let Some(m) = s.borrow_mut().machines.get_mut(key) {
+            if let Some(layout) = &m.external_layout {
+                *layout.borrow_mut() = write_sim.clone();
             }
-        });
-    } else if chest != cache {
-        replace_storage(key, &chest);
-        STATE.with(|s| {
-            if let Some(m) = s.borrow_mut().machines.get_mut(key) {
-                m.external_flush = chest;
-            }
-        });
+            m.external_flush = fitted_pairs;
+        }
+    });
+    write_chest_from_sim(&inv, &write_sim).await;
+    for (name, amt) in overflow {
+        take_from_network_insert(key, &name, amt);
     }
 }
 
