@@ -53,24 +53,24 @@ fn energy_storage_receive_extract() {
 }
 
 #[test]
-fn controller_default_buffer_is_1000_pf() {
+fn controller_default_buffer_is_32000_pf() {
     let mut c = ControllerNetworkNode::new();
     c.set_default_buffer(&cfg());
-    assert_eq!(c.actual_capacity(), PumpkinFlux(1000));
+    assert_eq!(c.actual_capacity(), PumpkinFlux(32_000));
     c.set_active(true);
 
     let mut full = EnergyStorageImpl::controller(&cfg());
-    full.receive(PumpkinFlux(1000), Action::Execute);
+    full.receive(PumpkinFlux(32_000), Action::Execute);
     c.set_energy_storage(full);
     assert_eq!(c.state(), ControllerEnergyState::On);
 
     let mut nearly_on = EnergyStorageImpl::controller(&cfg());
-    nearly_on.receive(PumpkinFlux(350), Action::Execute);
+    nearly_on.receive(PumpkinFlux(11_200), Action::Execute);
     c.set_energy_storage(nearly_on);
     assert_eq!(c.state(), ControllerEnergyState::NearlyOn);
 
     let mut nearly_off = EnergyStorageImpl::controller(&cfg());
-    nearly_off.receive(PumpkinFlux(20), Action::Execute);
+    nearly_off.receive(PumpkinFlux(640), Action::Execute);
     c.set_energy_storage(nearly_off);
     assert_eq!(c.state(), ControllerEnergyState::NearlyOff);
 

@@ -7,7 +7,7 @@ Minecraft-independent RS2 logic in `jos-core` / `jos-resource` / `jos-storage` /
 ## Architecture
 
 ```
-config/energy.toml          PF capacities + per-tick costs (RS2 FE 1:1)
+config/energy.toml          PF capacities + per-tick costs (usage FE 1:1; controller 32k)
         │
         ▼
  jos-core        Action, validations, TypeId component map, PumpkinFlux, EnergyConfig
@@ -21,10 +21,13 @@ config/energy.toml          PF capacities + per-tick costs (RS2 FE 1:1)
         ▼
  jos-network     graph merge/split, energy, controller, disk drive, importer, exporter, grid
  jos-query       grid search lexer + Pratt parser
- jos-pumpkin     PumpkinMC WASM plugin (block/item/BE/energy/pack/config)
+    jos-pumpkin     PumpkinMC WASM plugin (block/item/BE/pack/config)
+                    PF buffers → modkit-energy.wasm (upstream IPC, `pf.rs`)
 ```
 
-Energy unit is **Pumpkin Flux (PF)**. RS2 Forge Energy values map 1:1. Controller buffer default is **1000 PF**. Every capacity and per-tick cost loads from `config/energy.toml` (serde); missing keys fall back to RS2 defaults.
+Energy unit is **Pumpkin Flux (PF)**. Per-tick usage maps RS2 Forge Energy 1:1. Controller buffer default is **32,000 PF** (live behaviour; 10% nearly-off glow). Not RS2's 1000 FE. Every capacity and per-tick cost loads from `config/energy.toml` (serde); missing keys fall back to those defaults.
+
+The Controller's buffer lives in the **`modkit-energy`** library plugin (upstream IPC), not the fork `energy.wit` host registry. pumpkin-dynamics (Stirling Dynamo) pushes into the same store. Load `modkit-energy.wasm` next to `jos_pumpkin.wasm` and keep `"modkit-energy"` in plugin dependencies. Call names in `jos-pumpkin::pf` are `create` / `get` / `give` / `take` / `remove`. jos does not cargo-depend on private PumpkinSlop/modkit.
 
 Resource identity is generic (`Clone + Eq + Hash`) so fluids can land later without changing storage/network APIs. M0 disks are item-only (1k / 4k / 16k / 64k).
 
@@ -72,7 +75,7 @@ Resource identity is generic (`Clone + Eq + Hash`) so fluids can land later with
 - Resource lists, filters, view repository
 - Storage insert/extract, limited disks, composite + priorities, tracked resources, root storage, transfer helper
 - Network graph initialize / merge / split / remove
-- Controller (default 1000 PF buffer), disk drive (8-slot tests), importer, exporter, grid watcher snapshot+delta
+- Controller (default 32,000 PF buffer), disk drive (8-slot tests), importer, exporter, grid watcher snapshot+delta
 - Query lexer, parser, syntax highlighter
 
 **Deferred**
@@ -81,7 +84,7 @@ Resource identity is generic (`Clone + Eq + Hash`) so fluids can land later with
 - Security network, relays, detectors, interfaces, constructors/destructors
 - Creative disks, wireless grids, full vanilla recipe lookup, RS2 art
 - RS2 `network-test` JUnit fixtures (`@NetworkTest`, `@AddNetworkNode`)
-- Energy WIT still takes owned `world` handles (guest re-gets the event world)
+- Energy WIT still takes owned `world` handles (guest re-gets the event world) — unused; PF is IPC now
 
 ## Build
 
@@ -94,7 +97,7 @@ cargo build -p jos-pumpkin --target wasm32-wasip3 --release
 
 Requires Rust 1.97+ (CI uses stable + `wasm32-wasip3`). Plugin `.wasm` lives in `artifacts/jos_pumpkin.wasm`.
 
-Drop `artifacts/jos_pumpkin.wasm` into the Pumpkin server `plugins/` folder (fork `master` @ `b3e32320f` or later).
+Drop `artifacts/jos_pumpkin.wasm` **and** `modkit-energy.wasm` (from PumpkinSlop/modkit `cargo build -p modkit-energy --release --target wasm32-wasip3`) into the Pumpkin server `plugins/` folder (fork `master` @ `d621e90ee` or later).
 
 ## Play-test
 
@@ -104,7 +107,7 @@ Companion optional. Vanilla sees note_block / chorus_plant + chest GUIs.
 2. Place **controller**, **cable**, **disk drive**, **grid** in a line
 3. Put a `1k` disk in the drive GUI (slots 0–7)
 4. Open the **grid**, insert items from the cursor
-5. `/pf get` on the controller — stored PF, capacity 1000
+5. `/jos pf` — stored PF / capacity on each Controller (shared `modkit-energy` store; a Stirling Dynamo can fill it)
 6. Companion: Hello then plugin block ids; config-phase `Registry` remaps chunks, injects `item.jos.*` translations, caches the pack by SHA-1
 7. Break a placed machine: it stays gone and drops the named jos item (disks too on a drive)
 

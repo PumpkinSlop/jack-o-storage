@@ -32,7 +32,7 @@ impl EnergyStorageImpl {
         }
     }
 
-    /// Controller buffer from config (default 1000 PF).
+    /// Controller buffer from config (default 32_000 PF).
     #[must_use]
     pub fn controller(config: &EnergyConfig) -> Self {
         Self::new(config.controller.capacity)

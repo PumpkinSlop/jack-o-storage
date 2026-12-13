@@ -1,9 +1,10 @@
 # Jack O'Storage energy and capacity defaults.
-# Unit: Pumpkin Flux (PF). RS2 Forge Energy (FE) values map 1:1.
+# Unit: Pumpkin Flux (PF). Per-tick usage matches RS2 FE 1:1.
+# Controller capacity is 32000 PF (live / 10% nearly-off glow), not RS2's 1000 FE.
 
 [controller]
 # Default controller energy buffer, in PF.
-capacity = 1000
+capacity = 32000
 
 [usage]
 # Per-tick idle costs, in PF. Values match RS2 DefaultEnergyUsage.
