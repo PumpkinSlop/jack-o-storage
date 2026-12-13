@@ -37,6 +37,34 @@ pub struct BlockDef {
 /// disks are inside, and back to `jos:disk_drive` when it is empty.
 pub const DISK_DRIVE_DISKS: &str = "jos:disk_drive_disks";
 
+/// Block that shows a powered Controller (energy_type nearly_off / on), appended last so every
+/// earlier block state id stays stable. See DISK_DRIVE_DISKS.
+pub const CONTROLLER_LIT: &str = "jos:controller_lit";
+
+/// Controller energy shown by the block: jos:controller is off, the lit variant is nearly_off
+/// (index 0) or on (index 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControllerLook {
+    /// No energy, or the network could not be paid for.
+    Off,
+    /// Powered, but at most 10% of the capacity is stored (RS: stored <= 10%).
+    NearlyOff,
+    /// Powered with more than 10% stored.
+    On,
+}
+
+/// RS thresholds: 0 = off, up to 10% = nearly_off, above that = on.
+#[must_use]
+pub fn controller_look(powered: bool, stored: i64, capacity: i64) -> ControllerLook {
+    if !powered || stored <= 0 {
+        ControllerLook::Off
+    } else if stored.saturating_mul(100) <= capacity.max(1).saturating_mul(10) {
+        ControllerLook::NearlyOff
+    } else {
+        ControllerLook::On
+    }
+}
+
 impl BlockDef {
     /// True for a state variant of another block (shares its block entity, has no item).
     #[must_use]
@@ -176,6 +204,18 @@ pub const BLOCKS: &[BlockDef] = &[
         [0xC0, 0x40, 0xC0],
         true,
     ),
+    // Controller energy states: appended last so earlier block state ids never move. Never placed
+    // by hand: a powered Controller switches to it (nearly_off / on) and back to jos:controller
+    // (off) when unpowered.
+    BlockDef {
+        name: CONTROLLER_LIT,
+        path: "controller_lit",
+        fallback: Fallback::FullBlock,
+        be_type: "jos:controller",
+        ticking: true,
+        vanilla_item: "minecraft:stone",
+        color: [0xE0, 0x7A, 0x1F],
+    },
 ];
 
 /// Crafting ingredients, processors, disks.
@@ -573,14 +613,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn controller_look_follows_rs_thresholds() {
+        let cap = 32_000;
+        assert_eq!(controller_look(false, 30_000, cap), ControllerLook::Off);
+        assert_eq!(controller_look(true, 0, cap), ControllerLook::Off);
+        assert_eq!(controller_look(true, 1, cap), ControllerLook::NearlyOff);
+        assert_eq!(controller_look(true, 3_200, cap), ControllerLook::NearlyOff);
+        assert_eq!(controller_look(true, 3_201, cap), ControllerLook::On);
+        assert_eq!(controller_look(true, cap, cap), ControllerLook::On);
+    }
+
+    #[test]
     fn v01_block_set_includes_crafting_grid_and_cables() {
         assert!(block_by_name("jos:controller").is_some());
         assert!(block_by_name("crafting_grid").is_some());
         assert_eq!(block_by_name("cable").unwrap().fallback, Fallback::Cable);
-        assert_eq!(BLOCKS.len(), 20);
+        assert_eq!(BLOCKS.len(), 21);
         assert_eq!(BLOCKS[18].name, DISK_DRIVE_DISKS);
         assert!(BLOCKS[18].is_variant());
-        assert_eq!(BLOCKS.last().unwrap().name, "jos:creative_controller");
+        assert_eq!(BLOCKS[19].name, "jos:creative_controller");
+        // Controller lit states appended last so earlier ids never move.
+        assert_eq!(BLOCKS.last().unwrap().name, CONTROLLER_LIT);
+        assert!(BLOCKS.last().unwrap().is_variant());
         assert_eq!(ITEMS.len(), 18, "append new items to ITEMS_V2, not ITEMS");
         assert!(item_by_name("1k_storage_disk").unwrap().disk);
         assert_eq!(display_name("jos:controller"), "Controller");

@@ -1,5 +1,5 @@
 {
- "parent": "jos:block/all_cutout",
+ "parent": "jos:block/emissive_all_cutout",
  "textures": {
   "particle": "jos:block/controller/on",
   "all": "jos:block/controller/on",

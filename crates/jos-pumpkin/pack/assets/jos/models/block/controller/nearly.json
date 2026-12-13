@@ -76,7 +76,8 @@
           "texture": "#cutout",
           "cullface": "east"
         }
-      }
+      },
+      "light_emission": 15
     },
     {
       "from": [
@@ -114,7 +115,8 @@
           "texture": "#cutout_gray",
           "cullface": "east"
         }
-      }
+      },
+      "light_emission": 15
     }
   ]
 }
