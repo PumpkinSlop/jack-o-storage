@@ -369,6 +369,32 @@ pub const SHAPED: &[Shaped] = &[
         ],
     },
     Shaped {
+        id: "upgrade",
+        out: "jos:upgrade",
+        count: 1,
+        rows: &[" G ", "GIG", " G "],
+        keys: &[('G', GLASS), ('I', E)],
+    },
+    Shaped {
+        id: "pattern",
+        out: "jos:pattern",
+        count: 1,
+        rows: &[" P ", "PRP", " P "],
+        keys: &[('P', one!("minecraft:paper")), ('R', REDSTONE)],
+    },
+    Shaped {
+        id: "autocrafter",
+        out: "jos:autocrafter",
+        count: 1,
+        rows: &["EPE", "TMT", "EPE"],
+        keys: &[
+            ('E', E),
+            ('P', one!(IMPROVED)),
+            ('T', one!("minecraft:crafting_table")),
+            ('M', one!(CASING)),
+        ],
+    },
+    Shaped {
         id: "storage_monitor",
         out: "jos:storage_monitor",
         count: 1,
@@ -431,6 +457,24 @@ pub const SHAPELESS: &[Shapeless] = &[
         out: "jos:crafting_grid",
         count: 1,
         inputs: &["jos:grid", ADVANCED, "minecraft:crafting_table"],
+    },
+    Shapeless {
+        id: "pattern_grid",
+        out: "jos:pattern_grid",
+        count: 1,
+        inputs: &["jos:crafting_grid", "jos:pattern"],
+    },
+    Shapeless {
+        id: "speed_upgrade",
+        out: "jos:speed_upgrade",
+        count: 1,
+        inputs: &["jos:upgrade", "minecraft:sugar"],
+    },
+    Shapeless {
+        id: "stack_upgrade",
+        out: "jos:stack_upgrade",
+        count: 1,
+        inputs: &["jos:upgrade", "minecraft:sticky_piston"],
     },
     Shapeless {
         id: "importer",

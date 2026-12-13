@@ -77,13 +77,13 @@ Resource identity is generic (`Clone + Eq + Hash`) so fluids can land later with
 - Network graph initialize / merge / split / remove
 - Controller (default 32,000 PF buffer), disk drive (8-slot tests), importer, exporter, grid watcher snapshot+delta
 - Query lexer, parser, eval (`/jos search` on the player's network; chest search box is a host gap)
-- Facing importer/exporter, allow/block filter GUIs, interface, external storage (facing IO), detector compare, constructor/destructor, storage monitor, 3-slot disk interface (see [docs/PARITY.md](docs/PARITY.md))
+- Facing importer/exporter, allow/block filter GUIs, speed/stack upgrades, interface, live external storage, detector compare, constructor/destructor, storage monitor, 3-slot disk interface, pattern grid + autocrafter (see [docs/PARITY.md](docs/PARITY.md))
 
 **Deferred**
 
 - Autocrafting, wireless transmitters/grids, fluids as a first-class type
-- Security network, relays, upgrades, detector redstone output (host gap)
-- Creative disks, wireless grids, live external-storage write-through
+- Security network, relays, fortune/silk upgrades, detector redstone output (host gap)
+- Creative disks, wireless grids, autocrafting monitor
 - RS2 `network-test` JUnit fixtures (`@NetworkTest`, `@AddNetworkNode`)
 - Energy WIT still takes owned `world` handles (guest re-gets the event world) — unused; PF is IPC now
 
