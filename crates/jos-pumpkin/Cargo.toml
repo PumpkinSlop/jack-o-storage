@@ -25,5 +25,6 @@ serde.workspace = true
 serde_json.workspace = true
 tracing = "0.1"
 pumpkin-plugin-api = { git = "https://github.com/PumpkinSlop/Pumpkin", rev = "d621e90ee0f89f7afe9019fa3810d94e476464fa" }
-# Shared PF lives in `modkit-energy.wasm` over upstream IPC (`crates/jos-pumpkin/src/pf.rs`).
+# Shared PF lives in `modkit-core.wasm` over upstream IPC (`crates/jos-pumpkin/src/pf.rs`).
+# Energy routes stay `modkit-energy.*`; IPC recipient is `modkit-core` (modkit @ 1d5fb13).
 # Do not git-depend on private PumpkinSlop/modkit: this repo is public and CI cannot clone it.

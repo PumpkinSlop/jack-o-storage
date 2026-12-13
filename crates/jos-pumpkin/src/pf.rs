@@ -1,20 +1,26 @@
-//! Shared Pumpkin Flux via the `modkit-energy` library plugin.
+//! Shared Pumpkin Flux via the `modkit-core` library plugin.
 //!
 //! Call names match `pumpkin_modkit::energy`: `create` / `get` / `give` / `take` /
 //! `remove`. Transport is upstream IPC (`pumpkin:plugin/ipc`) so pumpkin-dynamics
 //! (and any other generator) writes the same store the Controller reads.
 //!
 //! jos is public; PumpkinSlop/modkit is private, so this crate does not git-depend
-//! on `pumpkin-modkit`. The JSON envelope (`v`/`route`/`body`, `ok`/`err`) is the
-//! published `modkit-energy.*` contract.
+//! on `pumpkin-modkit`. Pin: PumpkinSlop/modkit @ [`MODKIT_REV`]. The JSON envelope
+//! (`v`/`route`/`body`, `ok`/`err`) is the published `modkit-energy.*` **route**
+//! contract. The IPC **recipient** / plugin id is [`PLUGIN_ID`] (`modkit-core`).
 
 use pumpkin_plugin_api::host::ipc;
 use pumpkin_plugin_api::world::{BlockPos, World};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-/// Plugin id / metadata name of the energy library plugin.
-pub const PLUGIN_ID: &str = "modkit-energy";
+/// PumpkinSlop/modkit commit this IPC recipient matches (PR #18, `modkit-core`).
+pub const MODKIT_REV: &str = "1d5fb13ff13d28b8efff783c6b97cba1d11fa0e8";
+
+/// Plugin id / metadata name / IPC recipient of the shared library plugin.
+///
+/// Energy **routes** stay `modkit-energy.*`. Do not send to `"modkit-energy"`.
+pub const PLUGIN_ID: &str = "modkit-core";
 
 /// Envelope version (`pumpkin_modkit::ipc::VERSION`).
 const VERSION: u64 = 1;
@@ -182,7 +188,7 @@ pub async fn take(world: World, at: BlockPos, amount: i64) -> i64 {
     .unwrap_or(0)
 }
 
-/// Drops the buffer (call on break). `modkit-energy` also cleans up on break.
+/// Drops the buffer (call on break). `modkit-core` also cleans up on break.
 pub async fn remove(world: World, at: BlockPos) {
     let id = world_id(&world);
     let _: Result<bool, _> = call("modkit-energy.remove", &PosRef::new(id, at)).await;
@@ -233,6 +239,7 @@ mod tests {
 
     #[test]
     fn envelope_matches_modkit_energy_contract() {
+        assert_eq!(PLUGIN_ID, "modkit-core");
         let at = PosRef::new("w", BlockPos { x: 0, y: 0, z: 0 });
         let b = encode_request("modkit-energy.get", &at).unwrap();
         let s = String::from_utf8(b).unwrap();

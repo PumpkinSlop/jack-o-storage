@@ -27,3 +27,5 @@ jobs:
         run: cargo test --workspace
       - name: WASM plugin
         run: cargo build -p jos-pumpkin --target wasm32-wasip3 --release
+        # Runtime: load modkit-core.wasm (PumpkinSlop/modkit @ 1d5fb13) next to this
+        # artifact. Recipient "modkit-core"; energy IPC routes stay modkit-energy.*.
