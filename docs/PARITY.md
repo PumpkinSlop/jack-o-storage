@@ -15,8 +15,8 @@ Platform notes used below:
 
 - **F1** custom block/item ids, `block-content` / `item-content` / `plugin-block-entity` / config-phase — fork-only (`API_GAPS` fork table). jos already uses the PumpkinSlop fork for machines.
 - **G2** inventory click has no window id — session is last-opened GUI.
-- **E1** no upstream energy registry — `modkit-energy.wasm` + IPC (`crates/jos-pumpkin/src/pf.rs`).
-- **R1** no plugin API to *emit* redstone power from a custom block (events exist; output does not).
+- **E1** no upstream energy registry — `modkit-core.wasm` + IPC (`crates/jos-pumpkin/src/pf.rs`). Recipient `modkit-core`; routes `modkit-energy.*`. Pin PumpkinSlop/modkit `@ 1d5fb13`.
+- **R1** no plugin API to *emit* redstone power from a custom block (events exist; output does not). **Input** is neighbour block-state (`crates/jos-pumpkin/src/redstone.rs`, from modkit `src/redstone`).
 
 Do not file Pumpkin-MC/Pumpkin issues from this work.
 
@@ -28,7 +28,7 @@ Do not file Pumpkin-MC/Pumpkin issues from this work.
 | `CoreValidations` | `jos-core::CoreValidations` | done | |
 | component map | `jos-core::component` | done | |
 | `DefaultEnergyUsage` | `config/energy.toml` + `EnergyConfig` | partial | Usage/disk 1:1. Controller cap 32k PF, not 1000 FE. |
-| FE `EnergyStorage` | `jos-network::energy` + `modkit-energy` IPC | done | Controller is a receiver so a Stirling Dynamo can push. |
+| FE `EnergyStorage` | `jos-network::energy` + `modkit-core` IPC | done | Controller is a receiver so a Stirling Dynamo can push. |
 
 ## Resource / storage
 
@@ -51,11 +51,11 @@ Do not file Pumpkin-MC/Pumpkin issues from this work.
 | RS2 | jos | Status | Notes |
 | --- | --- | --- | --- |
 | network initialize / merge / split | `jos-network::graph` | done | |
-| controller node | `ControllerNetworkNode` + plugin tick | done | Buffer in `modkit-energy`. Visual off / nearly_off (≤10%) / on. |
+| controller node | `ControllerNetworkNode` + plugin tick | done | Buffer in `modkit-core`. Visual off / nearly_off (≤10%) / on. |
 | creative controller | `jos:creative_controller` | done | Infinite fill each tick. |
 | disk drive 8 slots | plugin + `DiskDriveNetworkNode` | done | Occupied variant keeps `facing`. |
 | cable | `jos:cable` + connect rules | done | |
-| importer | plugin tick | partial | Facing inventory only; 9-slot allow/block GUI; speed (1–4 extra ops/tick) and stack (64 vs 1) upgrades. |
+| importer | plugin tick | partial | Facing inventory only; 9-slot allow/block GUI; redstone Ignore/High/Low (default Ignore); speed (1–4 extra ops/tick) and stack (64 vs 1) upgrades. |
 | exporter | plugin tick | partial | Same. |
 | grid watcher snapshot+delta | `jos-network::grid` | done | |
 | grid GUI | chest GUI + optional companion storage UI | partial | 54-slot vanilla cap; companion `CAP_STORAGE` for full list. |
@@ -66,11 +66,11 @@ Do not file Pumpkin-MC/Pumpkin issues from this work.
 
 | RS2 | jos | Status | Notes |
 | --- | --- | --- | --- |
-| interface | `jos:interface` | partial | 6-way import+export + filter GUI. No fluid, no crafting pattern, no redstone pulse. |
+| interface | `jos:interface` | partial | 6-way import+export + filter GUI. Redstone Ignore/High/Low. No fluid, no crafting pattern, no pulse-only mode. |
 | external storage | `jos:external_storage` | partial | Live write-through to the facing chest (tick-scoped; `Storage` is sync, host inventory is async). Insert cap = chest free slots; same-tick player/hopper vs grid edits merge by delta. Filter applies. |
 | detector | `jos:detector` | partial | Filter + amount + compare (`>=` `>` `=` `<` `<=`). Result stored; **no redstone output** — **blocked-by-platform** (R1). Shape already slab+pole. |
-| constructor | `jos:constructor` | partial | Places one matching network item as a default-state block on the facing air cell. Speed upgrades retry the same cell (only one air). No replacements, no entity place. |
-| destructor | `jos:destructor` | partial | Breaks the facing block into the network (no vanilla drops) if insert succeeds. Speed retries. Skips air, jos machines, liquids. No silk/fortune. |
+| constructor | `jos:constructor` | partial | Places one matching network item as a default-state block on the facing air cell. Speed upgrades retry the same cell (only one air). Redstone Ignore/High/Low. No replacements, no entity place. |
+| destructor | `jos:destructor` | partial | Breaks the facing block into the network (no vanilla drops) if insert succeeds. Speed retries. Redstone Ignore/High/Low. Skips air, jos machines, liquids. No silk/fortune. |
 | storage monitor | `jos:storage_monitor` | partial | Right-click with item sets resource; empty hand extracts a stack (sneak = 1); sneak+item inserts. Action bar count. No 3D item display — **blocked-by-platform** unless using display entities (not wired). |
 | disk interface | `jos:disk_interface` | partial | 3 disk slots as extra network storage (like a small drive). No RS2 disk-to-disk transfer program. |
 
@@ -101,7 +101,7 @@ Do not file Pumpkin-MC/Pumpkin issues from this work.
 | Topic | Status | Notes |
 | --- | --- | --- |
 | WASM plugin v0.2 | done | `jos-pumpkin`, `wasm32-wasip3`. |
-| Shared PF with pumpkin-dynamics | done | Same `modkit-energy` map; world UUID key. |
+| Shared PF with pumpkin-dynamics | done | Same `modkit-core` map; world UUID key. Recipient `modkit-core`. |
 | Plugin globals | done | `global_state!`, not `thread_local` on wasm. |
 | Resource pack | done | Server-built zip. |
 | Companion registry / Hello | done | Fork config-phase (F1). |
@@ -113,7 +113,7 @@ Do not file Pumpkin-MC/Pumpkin issues from this work.
 1. Detector redstone — **blocked-by-platform** until custom blocks can emit power.
 2. Grid search box on the chest GUI — **blocked-by-platform** on vanilla Generic9x6 (`/jos search` works).
 3. Fortune/silk/regulator/range upgrades; autocrafting monitor; processing patterns.
-4. Fluids when a host fluid API exists.
+4. Fluids — `modkit-core` tanks (`modkit-core.fluid.*`) exist; jos not wired.
 
 ## What this repo will not do
 

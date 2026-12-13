@@ -22,12 +22,12 @@ config/energy.toml          PF capacities + per-tick costs (usage FE 1:1; contro
  jos-network     graph merge/split, energy, controller, disk drive, importer, exporter, grid
  jos-query       grid search lexer + Pratt parser
     jos-pumpkin     PumpkinMC WASM plugin (block/item/BE/pack/config)
-                    PF buffers → modkit-energy.wasm (upstream IPC, `pf.rs`)
+                    PF buffers → modkit-core.wasm (upstream IPC, `pf.rs`; routes `modkit-energy.*`)
 ```
 
 Energy unit is **Pumpkin Flux (PF)**. Per-tick usage maps RS2 Forge Energy 1:1. Controller buffer default is **32,000 PF** (live behaviour; 10% nearly-off glow). Not RS2's 1000 FE. Every capacity and per-tick cost loads from `config/energy.toml` (serde); missing keys fall back to those defaults.
 
-The Controller's buffer lives in the **`modkit-energy`** library plugin (upstream IPC), not the fork `energy.wit` host registry. pumpkin-dynamics (Stirling Dynamo) pushes into the same store. Load `modkit-energy.wasm` next to `jos_pumpkin.wasm` and keep `"modkit-energy"` in plugin dependencies. Call names in `jos-pumpkin::pf` are `create` / `get` / `give` / `take` / `remove`. jos does not cargo-depend on private PumpkinSlop/modkit.
+The Controller's buffer lives in the **`modkit-core`** library plugin (upstream IPC), not the fork `energy.wit` host registry. pumpkin-dynamics (Stirling Dynamo) pushes into the same store. Load `modkit-core.wasm` next to `jos_pumpkin.wasm` and keep `"modkit-core"` in plugin dependencies. Energy **routes** stay `modkit-energy.*`; the IPC recipient is `modkit-core` (PumpkinSlop/modkit `@ 1d5fb13`). Call names in `jos-pumpkin::pf` are `create` / `get` / `give` / `take` / `remove`. jos does not cargo-depend on private PumpkinSlop/modkit. Drop leftover `modkit-energy.wasm`. Host-copy old energy data: `cp -an plugins/data/modkit-energy/. plugins/data/modkit-core/`.
 
 Resource identity is generic (`Clone + Eq + Hash`) so fluids can land later without changing storage/network APIs. M0 disks are item-only (1k / 4k / 16k / 64k).
 
@@ -98,7 +98,7 @@ cargo build -p jos-pumpkin --target wasm32-wasip3 --release
 
 Requires Rust 1.97+ (CI uses stable + `wasm32-wasip3`). Plugin `.wasm` lives in `artifacts/jos_pumpkin.wasm`.
 
-Drop `artifacts/jos_pumpkin.wasm` **and** `modkit-energy.wasm` (from PumpkinSlop/modkit `cargo build -p modkit-energy --release --target wasm32-wasip3`) into the Pumpkin server `plugins/` folder (fork `master` @ `d621e90ee` or later).
+Drop `artifacts/jos_pumpkin.wasm` **and** `modkit-core.wasm` (from PumpkinSlop/modkit `@ 1d5fb13`: `cargo build -p modkit-core --release --target wasm32-wasip3`; cargo emits `modkit_core.wasm`, copy/rename to `modkit-core.wasm`) into the Pumpkin server `plugins/` folder (fork `master` @ `d621e90ee` or later).
 
 ## Play-test
 
@@ -108,7 +108,7 @@ Companion optional. Vanilla sees note_block / chorus_plant + chest GUIs.
 2. Place **controller**, **cable**, **disk drive**, **grid** in a line
 3. Put a `1k` disk in the drive GUI (slots 0–7)
 4. Open the **grid**, insert items from the cursor
-5. `/jos pf` — stored PF / capacity on each Controller (shared `modkit-energy` store; a Stirling Dynamo can fill it)
+5. `/jos pf` — stored PF / capacity on each Controller (shared `modkit-core` store; a Stirling Dynamo can fill it)
 6. Companion: Hello then plugin block ids; config-phase `Registry` remaps chunks, injects `item.jos.*` translations, caches the pack by SHA-1
 7. Break a placed machine: it stays gone and drops the named jos item (disks too on a drive)
 

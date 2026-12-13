@@ -14,6 +14,8 @@ pub const DISK_INTERFACE_SLOTS: usize = 3;
 pub const UPGRADE_SLOTS: usize = 4;
 /// First upgrade chest slot (18..21).
 pub const UPGRADE_SLOT0: usize = 18;
+/// Redstone Ignore/High/Low paper (Generic9x3 row 2).
+pub const REDSTONE_SLOT: usize = 10;
 /// Autocrafter pattern slots.
 pub const PATTERN_SLOTS: usize = 9;
 
@@ -25,6 +27,63 @@ pub const STACK_UPGRADE: &str = "jos:stack_upgrade";
 pub const BLANK_UPGRADE: &str = "jos:upgrade";
 /// Encoded pattern item id.
 pub const PATTERN_ITEM: &str = "jos:pattern";
+
+/// RS2 redstone control (importer / exporter / interface / constructor / destructor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RedstoneMode {
+    /// Always work.
+    #[default]
+    Ignore,
+    /// Work only when the block is powered.
+    High,
+    /// Work only when the block is unpowered.
+    Low,
+}
+
+impl RedstoneMode {
+    /// Cycle order used by the filter GUI.
+    pub const ALL: [Self; 3] = [Self::Ignore, Self::High, Self::Low];
+
+    /// Next mode in [`Self::ALL`].
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Ignore => Self::High,
+            Self::High => Self::Low,
+            Self::Low => Self::Ignore,
+        }
+    }
+
+    /// Stable token for NBT.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ignore => "ignore",
+            Self::High => "high",
+            Self::Low => "low",
+        }
+    }
+
+    /// Parse [`Self::as_str`]; unknown → [`Self::Ignore`].
+    #[must_use]
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "high" => Self::High,
+            "low" => Self::Low,
+            _ => Self::Ignore,
+        }
+    }
+
+    /// Whether the machine should run given current received power.
+    #[must_use]
+    pub const fn allows(self, powered: bool) -> bool {
+        match self {
+            Self::Ignore => true,
+            Self::High => powered,
+            Self::Low => !powered,
+        }
+    }
+}
 
 /// Detector compare (RS2 `DetectorMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -192,6 +251,15 @@ pub fn has_filter_gui(path: &str) -> bool {
     )
 }
 
+/// True when `path` has RS2 redstone Ignore/High/Low control.
+#[must_use]
+pub fn has_redstone_control(path: &str) -> bool {
+    matches!(
+        path,
+        "importer" | "exporter" | "interface" | "constructor" | "destructor"
+    )
+}
+
 /// True when `path` has upgrade slots (speed/stack).
 #[must_use]
 pub fn has_upgrade_gui(path: &str) -> bool {
@@ -355,5 +423,25 @@ mod tests {
         );
         assert!(has_upgrade_gui("importer"));
         assert!(!has_upgrade_gui("detector"));
+    }
+
+    #[test]
+    fn redstone_mode_ignore_high_low() {
+        assert_eq!(RedstoneMode::parse(""), RedstoneMode::Ignore);
+        assert_eq!(RedstoneMode::parse("high"), RedstoneMode::High);
+        assert_eq!(RedstoneMode::parse("low"), RedstoneMode::Low);
+        assert_eq!(RedstoneMode::Ignore.next(), RedstoneMode::High);
+        assert_eq!(RedstoneMode::High.next(), RedstoneMode::Low);
+        assert_eq!(RedstoneMode::Low.next(), RedstoneMode::Ignore);
+        assert!(RedstoneMode::Ignore.allows(true));
+        assert!(RedstoneMode::Ignore.allows(false));
+        assert!(RedstoneMode::High.allows(true));
+        assert!(!RedstoneMode::High.allows(false));
+        assert!(!RedstoneMode::Low.allows(true));
+        assert!(RedstoneMode::Low.allows(false));
+        assert!(has_redstone_control("importer"));
+        assert!(has_redstone_control("interface"));
+        assert!(!has_redstone_control("detector"));
+        assert!(!has_redstone_control("external_storage"));
     }
 }

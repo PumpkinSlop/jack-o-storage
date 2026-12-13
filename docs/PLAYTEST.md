@@ -5,8 +5,8 @@ Plugin: `artifacts/jos_pumpkin.wasm` (sha256 in `artifacts/jos_pumpkin.wasm.sha2
 
 ## Load
 
-1. Copy `modkit-energy.wasm` (PumpkinSlop/modkit) and `jos_pumpkin.wasm` into the server `plugins/` directory. Host must load `modkit-energy` first (`jos` lists it in `dependencies`).
-2. Start the fork. Log should show plugin `modkit-energy` then `jos` loaded.
+1. Copy `modkit-core.wasm` (PumpkinSlop/modkit `@ 1d5fb13`, not leftover `modkit-energy.wasm`) and `jos_pumpkin.wasm` into the server `plugins/` directory. Host must load `modkit-core` first (`jos` lists it in `dependencies`). If upgrading: `mkdir -p plugins/data/modkit-core && cp -an plugins/data/modkit-energy/. plugins/data/modkit-core/` then remove `modkit-energy.wasm`.
+2. Start the fork. Log should show plugin `modkit-core` then `jos` loaded.
 3. Optional: Fabric companion `pumpkinslop-client` with `REGISTRY` cap.
 
 ## In game
@@ -18,9 +18,9 @@ Plugin: `artifacts/jos_pumpkin.wasm` (sha256 in `artifacts/jos_pumpkin.wasm.sha2
 5. Place **grid** adjacent to the cable.
 6. Right-click the disk drive. Put `jos:1k_storage_disk` in a top slot.
 7. Right-click the grid. Insert a stack (dirt). Extract with a click.
-8. `/jos pf` — stored PF, capacity 32000. A pumpkin-dynamics Stirling Dynamo adjacent to the Controller should raise stored PF (same `modkit-energy` map).
+8. `/jos pf` — stored PF, capacity 32000. A pumpkin-dynamics Stirling Dynamo adjacent to the Controller should raise stored PF (same `modkit-core` map).
 9. Right-click **crafting grid**. Shift-clicking the result slot crafts oak logs from the network into planks when a log is stored.
-10. Importer/exporter: attach to a cable facing a chest. Filter GUI (empty block-list = all; paper slot toggles allow/block). Third-row slots 18–21: speed (sugar recipe, extra ops/tick) and stack (sticky piston recipe, 64 vs 1). Interface does all six sides.
+10. Importer/exporter: attach to a cable facing a chest. Filter GUI (empty block-list = all; paper slot toggles allow/block). Slot 10: redstone Ignore / High / Low (default Ignore). Third-row slots 18–21: speed (sugar recipe, extra ops/tick) and stack (sticky piston recipe, 64 vs 1). Interface does all six sides. Constructor/destructor share that redstone slot. Detector still has no redstone *output*.
 11. External storage: facing chest is network storage. Put dirt in the chest → it shows in the grid. Insert from the grid → next tick it appears in the chest. Grid cannot overfill the chest (extra goes to disks). Hopper/player edits in the same tick as a grid move are merged, not overwritten.
 12. Constructor places a network block into air on its facing side. Destructor eats that block back into the network.
 13. Detector GUI: slot 0 resource, slot 1 compare mode, slot 2 amount. No redstone output (host gap).

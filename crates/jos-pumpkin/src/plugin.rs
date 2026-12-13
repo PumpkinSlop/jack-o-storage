@@ -23,6 +23,7 @@ use pumpkin_plugin_api::events::{
     BlockBreakEvent, BlockPlaceEvent, EventHandler, EventRef, InventoryClickEvent,
     InventoryCloseEvent, PlayerConfigureEvent, PlayerCustomPayloadEvent, PlayerInteractEvent,
     PlayerJoinEvent, PlayerResourcePackStatusEvent, PluginBlockEntityTickEvent,
+    PluginBlockNeighborUpdateEvent,
 };
 use pumpkin_plugin_api::gui::Gui;
 use pumpkin_plugin_api::host::block_content::{
@@ -52,11 +53,12 @@ use pumpkin_plugin_api::{
 
 use crate::content::{self, BlockDef, Fallback};
 use crate::external::{self, ChestBoundStorage, ChestSim, ChestSlot};
-use crate::logic::{self, CompareMode};
+use crate::logic::{self, CompareMode, RedstoneMode};
 use crate::nbt;
 use crate::pack;
 use crate::pf;
 use crate::protocol::{self, RegistryBlock, RegistryItem, RegistrySync};
+use crate::redstone::{self, Face, NeighborState};
 
 const ENERGY_TOML: &str = include_str!("../../../config/energy.toml");
 
@@ -251,6 +253,8 @@ struct Machine {
     external_layout: Option<Rc<RefCell<ChestSim>>>,
     /// Autocrafter encoded pattern JSON (9 slots).
     patterns: Vec<Option<String>>,
+    /// RS2 redstone control. Default Ignore.
+    redstone: RedstoneMode,
 }
 
 #[derive(Clone)]
@@ -378,7 +382,12 @@ impl Plugin for JosPlugin {
     async fn on_load(&self, context: Context) -> Result<()> {
         register_content()?;
         let recipes = crate::recipes::register(&context).await;
-        tracing::info!(recipes, "jos recipes registered");
+        tracing::info!(
+            recipes,
+            ipc = pf::PLUGIN_ID,
+            modkit = pf::MODKIT_REV,
+            "jos recipes registered"
+        );
         build_pack().await?;
         context.register_event_handler::<PlayerConfigureEvent, _>(
             OnConfigure,
@@ -407,6 +416,11 @@ impl Plugin for JosPlugin {
         context.register_event_handler::<BlockBreakEvent, _>(OnBreak, ON_BREAK_PRIORITY, true);
         context.register_event_handler::<PluginBlockEntityTickEvent, _>(
             OnTick,
+            EventPriority::Normal,
+            false,
+        );
+        context.register_event_handler::<PluginBlockNeighborUpdateEvent, _>(
+            OnNeighbor,
             EventPriority::Normal,
             false,
         );
@@ -1399,6 +1413,24 @@ impl EventHandler<PluginBlockEntityTickEvent> for OnTick {
     }
 }
 
+struct OnNeighbor;
+impl EventHandler<PluginBlockNeighborUpdateEvent> for OnNeighbor {
+    async fn handle(&self, _server: Server, event: EventRef<'_, PluginBlockNeighborUpdateEvent>) {
+        let Ok(ev) = event.get() else {
+            return;
+        };
+        let key = PosKey::new(&ev.target_world, ev.position);
+        let path = STATE.with(|s| s.borrow().machines.get(&key).map(|m| m.path));
+        let Some(path) = path else {
+            return;
+        };
+        if !logic::has_redstone_control(path) {
+            return;
+        }
+        let _ = world_is_powered(&ev.target_world, key.pos());
+    }
+}
+
 struct OnClick;
 impl EventHandler<InventoryClickEvent> for OnClick {
     async fn handle(&self, server: Server, event: EventRef<'_, InventoryClickEvent>) {
@@ -1558,7 +1590,7 @@ impl CommandHandler for PfCmd {
                     path, k.x, k.y, k.z, b.stored, b.capacity
                 ),
                 None => format!(
-                    "{} @ {},{},{}: no buffer (is modkit-energy.wasm loaded?)",
+                    "{} @ {},{},{}: no buffer (is modkit-core.wasm loaded?)",
                     path, k.x, k.y, k.z
                 ),
             });
@@ -1719,6 +1751,7 @@ async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
         } else {
             Vec::new()
         },
+        redstone: RedstoneMode::Ignore,
     };
     persist_nbt(world, pos, def.be_type, &machine);
     let key = PosKey::new(world, pos);
@@ -1816,7 +1849,7 @@ async fn controller_tick(
         Err(_) => None,
     };
     if storage.is_none() {
-        // Recreate after a restart if modkit-energy has no row yet (NBT restore fills it).
+        // Recreate after a restart if modkit-core has no row yet (NBT restore fills it).
         if let Ok(ev) = event.get() {
             let _ = pf::create(ev.target_world, key.pos(), cap).await;
         }
@@ -2125,6 +2158,7 @@ fn persist_nbt(world: &World, pos: BlockPos, be_type: &str, machine: &Machine) {
         "matrix": matrix,
         "filters": filters,
         "filter_mode": logic::filter_mode_token(machine.filter_mode),
+        "redstone": machine.redstone.as_str(),
         "amount": machine.amount,
         "compare": machine.compare.as_str(),
         "monitor": machine.monitor,
@@ -2357,6 +2391,9 @@ fn restore_disks(world: &World, pos: BlockPos, json: &str) {
         if let Some(mode) = v.get("filter_mode").and_then(serde_json::Value::as_str) {
             machine.filter_mode = logic::parse_filter_mode(mode);
         }
+        if let Some(mode) = v.get("redstone").and_then(serde_json::Value::as_str) {
+            machine.redstone = RedstoneMode::parse(mode);
+        }
         if let Some(a) = v.get("amount").and_then(serde_json::Value::as_i64) {
             machine.amount = a.max(0);
         }
@@ -2444,6 +2481,9 @@ async fn tick_machine(event: &EventRef<'_, PluginBlockEntityTickEvent>, key: &Po
         return;
     };
     let world = &ev.target_world;
+    if logic::has_redstone_control(path) && !redstone_work_allowed(world, key) {
+        return;
+    }
     match path {
         "importer" => io_import(world, key).await,
         "exporter" => io_export(world, key).await,
@@ -2480,6 +2520,43 @@ fn machine_allows(key: &PosKey, resource: &str) -> bool {
             })
             .unwrap_or(true)
     })
+}
+
+fn world_neighbors(world: &World, pos: BlockPos) -> Vec<(Face, NeighborState)> {
+    Face::ALL
+        .iter()
+        .map(|face| {
+            let (dx, dy, dz) = face.offset();
+            let np = BlockPos {
+                x: pos.x + dx,
+                y: pos.y + dy,
+                z: pos.z + dz,
+            };
+            let state = world.get_block_state(np);
+            (
+                *face,
+                NeighborState {
+                    name: state.block_name,
+                    properties: state.properties,
+                },
+            )
+        })
+        .collect()
+}
+
+fn world_is_powered(world: &World, pos: BlockPos) -> bool {
+    redstone::is_powered_from(&world_neighbors(world, pos))
+}
+
+fn redstone_work_allowed(world: &World, key: &PosKey) -> bool {
+    let mode = STATE.with(|s| {
+        s.borrow()
+            .machines
+            .get(key)
+            .map(|m| m.redstone)
+            .unwrap_or(RedstoneMode::Ignore)
+    });
+    mode.allows(world_is_powered(world, key.pos()))
 }
 
 fn facing_neighbor(world: &World, key: &PosKey) -> Option<PosKey> {
@@ -3351,7 +3428,42 @@ async fn paint_filters(inv: &Inventory, pos: &PosKey) {
         .await;
     inv.set_item(logic::FILTER_MODE_SLOT as u32, Some(mode_stack))
         .await;
+    paint_redstone(inv, pos).await;
     paint_upgrades(inv, pos).await;
+}
+
+async fn paint_redstone(inv: &Inventory, pos: &PosKey) {
+    let Some((path, mode)) =
+        STATE.with(|s| s.borrow().machines.get(pos).map(|m| (m.path, m.redstone)))
+    else {
+        return;
+    };
+    if !logic::has_redstone_control(path) {
+        return;
+    }
+    let item = match mode {
+        RedstoneMode::Ignore => "minecraft:gunpowder",
+        RedstoneMode::High => "minecraft:redstone_torch",
+        RedstoneMode::Low => "minecraft:redstone",
+    };
+    let stack = named_stack(item, 1).await;
+    let label = match mode {
+        RedstoneMode::Ignore => "Redstone IGNORE (always on)",
+        RedstoneMode::High => "Redstone HIGH (needs signal)",
+        RedstoneMode::Low => "Redstone LOW (needs no signal)",
+    };
+    let _ = stack
+        .set_typed_component(
+            DataComponent::CustomName,
+            TypedComponent::TextValue(TextComponent::text(label)),
+        )
+        .await;
+    stack
+        .set_lore(vec![TextComponent::text(
+            "Click to cycle Ignore / High / Low",
+        )])
+        .await;
+    inv.set_item(logic::REDSTONE_SLOT as u32, Some(stack)).await;
 }
 
 async fn paint_upgrades(inv: &Inventory, pos: &PosKey) {
@@ -3620,6 +3732,16 @@ async fn handle_filter_click(pos: &PosKey, slot: i16, click: ClickType, cursor: 
         STATE.with(|s| {
             if let Some(m) = s.borrow_mut().machines.get_mut(pos) {
                 m.filter_mode = logic::next_filter_mode(m.filter_mode);
+            }
+        });
+        return;
+    }
+    if i == logic::REDSTONE_SLOT {
+        STATE.with(|s| {
+            if let Some(m) = s.borrow_mut().machines.get_mut(pos) {
+                if logic::has_redstone_control(m.path) {
+                    m.redstone = m.redstone.next();
+                }
             }
         });
         return;
@@ -4059,7 +4181,8 @@ mod tests {
         let meta = p.metadata();
         assert_eq!(meta.name, "jos");
         assert_eq!(meta.dependencies, vec![pf::PLUGIN_ID]);
-        assert_eq!(pf::PLUGIN_ID, "modkit-energy");
+        assert_eq!(pf::PLUGIN_ID, "modkit-core");
+        assert_eq!(pf::MODKIT_REV, "1d5fb13ff13d28b8efff783c6b97cba1d11fa0e8");
     }
 
     #[test]
