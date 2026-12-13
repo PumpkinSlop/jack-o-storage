@@ -43,13 +43,14 @@ use pumpkin_plugin_api::player::PlayerInventory;
 use pumpkin_plugin_api::plugin_block_entity;
 use pumpkin_plugin_api::recipe::RecipeManager;
 use pumpkin_plugin_api::resource_pack;
-use pumpkin_plugin_api::world::{BlockDirection, BlockFlags, BlockPos, World};
+use pumpkin_plugin_api::world::{Block, BlockDirection, BlockFlags, BlockPos, World};
 use pumpkin_plugin_api::{
     Context, ItemStack, PersistentDataHolder, Plugin, PluginMetadata, Result, Screen, Server,
     TextComponent, block_entity::BlockEntityType, common::ClickType, events_wit::InteractAction,
 };
 
 use crate::content::{self, BlockDef, Fallback};
+use crate::logic::{self, CompareMode};
 use crate::nbt;
 use crate::pack;
 use crate::pf;
@@ -214,6 +215,8 @@ enum SessionKind {
     Grid,
     Crafting,
     DiskDrive,
+    Filter,
+    Detector,
 }
 
 struct Machine {
@@ -226,6 +229,14 @@ struct Machine {
     /// Crafting Grid matrix (9 slots, item id + count); empty for other blocks.
     matrix: Vec<Option<(String, u8)>>,
     usage: PumpkinFlux,
+    /// Ghost allow-list (empty = all).
+    filters: Vec<Option<String>>,
+    /// Detector compare amount.
+    amount: i64,
+    /// Detector compare mode.
+    compare: CompareMode,
+    /// Storage monitor locked resource.
+    monitor: Option<String>,
 }
 
 #[derive(Clone)]
@@ -1221,12 +1232,31 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
             path = STATE.with(|s| s.borrow().machines.get(&key).map(|m| m.path));
         }
         if let Some(path) = path {
-            if matches!(path, "grid" | "crafting_grid" | "disk_drive") && !ev.player.is_sneaking() {
+            if path == "storage_monitor" {
+                handle_monitor(&ev.player, &key).await;
+                let _ = event.update(|e| e.cancelled = true);
+                return;
+            }
+            let opens_gui = matches!(
+                path,
+                "grid"
+                    | "crafting_grid"
+                    | "disk_drive"
+                    | "disk_interface"
+                    | "importer"
+                    | "exporter"
+                    | "interface"
+                    | "external_storage"
+                    | "constructor"
+                    | "destructor"
+                    | "detector"
+            );
+            if opens_gui && !ev.player.is_sneaking() {
                 // Always swallow the interact (vanilla would also try to use the held item),
                 // but open at most once per click: the event fires per hand, held right-click
                 // repeats every 4 ticks, and the click that placed the block lands on it too.
                 if should_open(&ev.player, &key) {
-                    if path != "disk_drive" && !is_online(&key) {
+                    if !matches!(path, "disk_drive" | "disk_interface") && !is_online(&key) {
                         offline_hint(&ev.player, &key);
                     } else {
                         open_gui(&ev.player, key, path).await;
@@ -1452,7 +1482,7 @@ impl CommandHandler for KitCmd {
             let _ = inv.give_item(jos_stack(name, 1).await, true).await;
         }
         sender.send_message(TextComponent::text(
-            "Jack O'Storage kit: controller, cable, disk drive, grid, crafting grid, IO, disks.",
+            "Jack O'Storage kit: controller, cable, drives, grids, IO machines, disks.",
         ));
         Ok(1)
     }
@@ -1567,10 +1597,10 @@ async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
         container,
         composite,
         storage,
-        disks: if def.path == "disk_drive" {
-            vec![None; 8]
-        } else {
-            Vec::new()
+        disks: match def.path {
+            "disk_drive" => vec![None; 8],
+            "disk_interface" => vec![None; logic::DISK_INTERFACE_SLOTS],
+            _ => Vec::new(),
         },
         matrix: if def.path == "crafting_grid" {
             vec![None; MATRIX_SIZE]
@@ -1578,6 +1608,10 @@ async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
             Vec::new()
         },
         usage,
+        filters: vec![None; logic::FILTER_SLOTS],
+        amount: 1,
+        compare: CompareMode::GreaterEqual,
+        monitor: None,
     };
     persist_nbt(world, pos, def.be_type, &machine);
     let key = PosKey::new(world, pos);
@@ -1623,7 +1657,8 @@ fn network_usage(ctrl: &PosKey) -> i64 {
         else {
             return 0;
         };
-        let per_disk = st.config.usage.disk_drive_per_disk.get();
+        let drive_per = st.config.usage.disk_drive_per_disk.get();
+        let iface_per = st.config.usage.disk_interface_per_disk.get();
         st.machines
             .iter()
             .filter(|(k, m)| {
@@ -1637,7 +1672,12 @@ fn network_usage(ctrl: &PosKey) -> i64 {
             })
             .map(|(_, m)| {
                 let disks = m.disks.iter().filter(|d| d.is_some()).count() as i64;
-                m.usage.get() + disks * per_disk
+                let per = if m.path == "disk_interface" {
+                    iface_per
+                } else {
+                    drive_per
+                };
+                m.usage.get() + disks * per
             })
             .sum()
     })
@@ -1871,7 +1911,7 @@ fn storage_for(
     Option<StorageHandle<String>>,
 ) {
     match path {
-        "disk_drive" => {
+        "disk_drive" | "disk_interface" => {
             let exposed = CompositeStorageImpl::new();
             let handle = exposed.handle();
             (Some(exposed), Some(handle))
@@ -1933,10 +1973,22 @@ fn persist_nbt(world: &World, pos: BlockPos, be_type: &str, machine: &Machine) {
             Some((n, c)) => serde_json::json!([n, c]),
         })
         .collect();
+    let filters: Vec<serde_json::Value> = machine
+        .filters
+        .iter()
+        .map(|f| match f {
+            Some(n) => serde_json::Value::String(n.clone()),
+            None => serde_json::Value::Null,
+        })
+        .collect();
     let json = serde_json::json!({
         "kind": machine.path,
         "disks": disks,
         "matrix": matrix,
+        "filters": filters,
+        "amount": machine.amount,
+        "compare": machine.compare.as_str(),
+        "monitor": machine.monitor,
     });
     let bytes = nbt::write_be(be_type, &json.to_string());
     if let Err(e) = world.set_block_entity_nbt(pos, &bytes) {
@@ -2142,6 +2194,21 @@ fn restore_disks(world: &World, pos: BlockPos, json: &str) {
                 });
             }
         }
+        if let Some(arr) = v.get("filters").and_then(|x| x.as_array()) {
+            for (i, f) in arr.iter().enumerate().take(machine.filters.len()) {
+                machine.filters[i] = f.as_str().map(str::to_string);
+            }
+        }
+        if let Some(a) = v.get("amount").and_then(serde_json::Value::as_i64) {
+            machine.amount = a.max(0);
+        }
+        if let Some(c) = v.get("compare").and_then(serde_json::Value::as_str) {
+            machine.compare = CompareMode::parse(c);
+        }
+        machine.monitor = v
+            .get("monitor")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
         let Some(arr) = v.get("disks").and_then(|x| x.as_array()) else {
             return;
         };
@@ -2202,22 +2269,215 @@ async fn tick_machine(event: &EventRef<'_, PluginBlockEntityTickEvent>, key: &Po
         }
         return;
     }
-    if !matches!(path, "importer" | "exporter") || !is_online(key) {
+    if !is_online(key) {
         return;
     }
     let Ok(ev) = event.get() else {
         return;
     };
-    if matches!(path, "importer") {
-        io_import(&ev.target_world, key).await;
-    }
-    if matches!(path, "exporter") {
-        io_export(&ev.target_world, key).await;
+    let world = &ev.target_world;
+    match path {
+        "importer" => io_import(world, key).await,
+        "exporter" => io_export(world, key).await,
+        "interface" | "external_storage" => {
+            io_import(world, key).await;
+            io_export(world, key).await;
+        }
+        "constructor" => tick_constructor(world, key).await,
+        "destructor" => tick_destructor(world, key).await,
+        "detector" => tick_detector(key),
+        _ => {}
     }
 }
 
+fn machine_filters(key: &PosKey) -> Vec<String> {
+    STATE.with(|s| {
+        s.borrow()
+            .machines
+            .get(key)
+            .map(|m| logic::compact_filters(&m.filters))
+            .unwrap_or_default()
+    })
+}
+
+fn facing_neighbor(world: &World, key: &PosKey) -> Option<PosKey> {
+    let state = world.get_block_state(key.pos());
+    let facing = logic::facing_from_props(&state.properties)?;
+    let (dx, dy, dz) = logic::facing_offset(facing)?;
+    Some(PosKey {
+        world: key.world.clone(),
+        x: key.x + dx,
+        y: key.y + dy,
+        z: key.z + dz,
+    })
+}
+
+fn io_neighbors(world: &World, key: &PosKey) -> Vec<PosKey> {
+    let path = STATE.with(|s| s.borrow().machines.get(key).map(|m| m.path));
+    match path {
+        Some(p) if logic::is_attachment(p) => facing_neighbor(world, key).into_iter().collect(),
+        _ => key.neighbors().to_vec(),
+    }
+}
+
+fn network_count(key: &PosKey, name: &str) -> i64 {
+    network_items(key)
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, a)| a)
+        .unwrap_or(0)
+}
+
+async fn tick_constructor(world: &World, key: &PosKey) {
+    let Some(dest) = facing_neighbor(world, key) else {
+        return;
+    };
+    let state = world.get_block_state(dest.pos());
+    if !state.is_air {
+        return;
+    }
+    let filters = machine_filters(key);
+    let Some((name, _)) = network_items(key)
+        .into_iter()
+        .find(|(n, a)| *a > 0 && logic::filter_allows(&filters, n))
+    else {
+        return;
+    };
+    let Some(block) = Block::from_name(&name) else {
+        return;
+    };
+    let place = block.get_default_state();
+    if extract_from_network(key, &name, 1) != 1 {
+        return;
+    }
+    world
+        .set_block_state(
+            dest.pos(),
+            place.id,
+            BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS,
+        )
+        .await;
+    persist_world_disks(world);
+}
+
+async fn tick_destructor(world: &World, key: &PosKey) {
+    let Some(target) = facing_neighbor(world, key) else {
+        return;
+    };
+    let pos = target.pos();
+    if def_at(world, pos).is_some() {
+        return;
+    }
+    let state = world.get_block_state(pos);
+    if state.is_air || state.is_liquid {
+        return;
+    }
+    let name = namespaced(&state.block_name);
+    let filters = machine_filters(key);
+    if !logic::filter_allows(&filters, &name) {
+        return;
+    }
+    if take_from_network_insert(key, &name, 1) != 1 {
+        return;
+    }
+    let _ = world
+        .break_block(
+            pos,
+            false,
+            BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS | BlockFlags::SKIP_DROPS,
+        )
+        .await;
+    persist_world_disks(world);
+}
+
+fn tick_detector(key: &PosKey) {
+    let (filters, amount, compare) = STATE.with(|s| {
+        s.borrow()
+            .machines
+            .get(key)
+            .map(|m| (logic::compact_filters(&m.filters), m.amount, m.compare))
+            .unwrap_or((Vec::new(), 1, CompareMode::GreaterEqual))
+    });
+    let stored = if filters.is_empty() {
+        network_items(key).into_iter().map(|(_, a)| a).sum()
+    } else {
+        filters.iter().map(|n| network_count(key, n)).sum()
+    };
+    let on = compare.matches(stored, amount);
+    tracing::debug!(stored, amount, on, "jos detector");
+}
+
+async fn handle_monitor(player: &Player, key: &PosKey) {
+    if !is_online(key) {
+        offline_hint(player, key);
+        return;
+    }
+    let sneak = player.is_sneaking();
+    let inv = player.get_inventory();
+    let held = non_empty(inv.get_main_hand()).await;
+    if let Some(item) = held {
+        let name = plugin_item_id(&item).await;
+        if sneak {
+            let count = i64::from(item.get_count().await);
+            let inserted = take_from_network_insert(key, &name, count);
+            persist_network(&player.get_world(), key);
+            let remain = count - inserted;
+            if remain <= 0 {
+                inv.set_main_hand(None).await;
+            } else {
+                item.set_count(remain as u8).await;
+                inv.set_main_hand(Some(item)).await;
+            }
+            player.send_system_message(
+                TextComponent::text(&format!(
+                    "Inserted {inserted} {}",
+                    content::label_name(&name)
+                )),
+                true,
+            );
+        } else {
+            STATE.with(|s| {
+                if let Some(m) = s.borrow_mut().machines.get_mut(key) {
+                    m.monitor = Some(name.clone());
+                }
+            });
+            persist_at(player, key);
+            player.send_system_message(
+                TextComponent::text(&format!("Monitoring {}", content::label_name(&name))),
+                true,
+            );
+        }
+        return;
+    }
+    let monitor = STATE.with(|s| s.borrow().machines.get(key).and_then(|m| m.monitor.clone()));
+    let Some(name) = monitor else {
+        player.send_system_message(
+            TextComponent::text("Right-click with an item to set the Storage Monitor"),
+            true,
+        );
+        return;
+    };
+    let take = if sneak { 1 } else { 64 };
+    let got = extract_from_network(key, &name, take);
+    persist_network(&player.get_world(), key);
+    if got > 0 {
+        let _ = inv
+            .give_item(named_stack(&name, got as u8).await, true)
+            .await;
+    }
+    let stored = network_count(key, &name);
+    player.send_system_message(
+        TextComponent::text(&format!(
+            "{} x{stored} (took {got})",
+            content::label_name(&name)
+        )),
+        true,
+    );
+}
+
 async fn io_import(world: &World, key: &PosKey) {
-    for n in key.neighbors() {
+    let filters = machine_filters(key);
+    for n in io_neighbors(world, key) {
         let be = world.get_block_entity(n.pos());
         let Some(inv) = be.and_then(container_inv) else {
             continue;
@@ -2242,6 +2502,9 @@ async fn io_import(world: &World, key: &PosKey) {
                 continue;
             }
             let name = item.get_registry_key().await;
+            if !logic::filter_allows(&filters, &name) {
+                continue;
+            }
             let count = i64::from(item.get_count().await);
             let taken = take_from_network_insert(key, &name, count);
             if taken <= 0 {
@@ -2261,10 +2524,14 @@ async fn io_import(world: &World, key: &PosKey) {
 }
 
 async fn io_export(world: &World, key: &PosKey) {
-    let Some((name, amount)) = first_network_item(key) else {
+    let filters = machine_filters(key);
+    let Some((name, amount)) = network_items(key)
+        .into_iter()
+        .find(|(n, a)| *a > 0 && logic::filter_allows(&filters, n))
+    else {
         return;
     };
-    for n in key.neighbors() {
+    for n in io_neighbors(world, key) {
         let be = world.get_block_entity(n.pos());
         let Some(inv) = be.and_then(container_inv) else {
             continue;
@@ -2488,6 +2755,13 @@ async fn open_gui(player: &Player, pos: PosKey, path: &str) {
     let (screen, fallback, kind) = match path {
         "crafting_grid" => (Screen::Generic9x4, "Crafting Grid", SessionKind::Crafting),
         "disk_drive" => (Screen::Generic9x3, "Disk Drive", SessionKind::DiskDrive),
+        "disk_interface" => (Screen::Generic9x3, "Disk Interface", SessionKind::DiskDrive),
+        "detector" => (Screen::Generic9x3, "Detector", SessionKind::Detector),
+        p if logic::has_filter_gui(p) => (
+            Screen::Generic9x3,
+            content::display_name(p),
+            SessionKind::Filter,
+        ),
         _ => (Screen::Generic9x6, "Grid", SessionKind::Grid),
     };
     let gui = Gui::new(
@@ -2569,7 +2843,79 @@ async fn fill_gui(inv: &Inventory, pos: &PosKey, kind: SessionKind) {
         SessionKind::Grid => {
             paint_network(inv, pos, 0, 54).await;
         }
+        SessionKind::Filter => {
+            paint_filters(inv, pos).await;
+        }
+        SessionKind::Detector => {
+            paint_detector(inv, pos).await;
+        }
     }
+}
+
+async fn paint_filters(inv: &Inventory, pos: &PosKey) {
+    let filters: Vec<Option<String>> = STATE.with(|s| {
+        s.borrow()
+            .machines
+            .get(pos)
+            .map(|m| m.filters.clone())
+            .unwrap_or_default()
+    });
+    for (i, f) in filters.into_iter().take(logic::FILTER_SLOTS).enumerate() {
+        if let Some(name) = f {
+            let stack = named_stack(&name, 1).await;
+            stack
+                .set_lore(vec![TextComponent::text(
+                    "Filter ghost. Click with item to set. Right-click: clear",
+                )])
+                .await;
+            inv.set_item(i as u32, Some(stack)).await;
+        }
+    }
+}
+
+async fn paint_detector(inv: &Inventory, pos: &PosKey) {
+    let (filters, amount, compare) = STATE.with(|s| {
+        s.borrow()
+            .machines
+            .get(pos)
+            .map(|m| (m.filters.clone(), m.amount, m.compare))
+            .unwrap_or((
+                vec![None; logic::FILTER_SLOTS],
+                1,
+                CompareMode::GreaterEqual,
+            ))
+    });
+    if let Some(Some(name)) = filters.first() {
+        let stack = named_stack(name, 1).await;
+        stack
+            .set_lore(vec![TextComponent::text(
+                "Resource. Click with item to set. Right-click: clear",
+            )])
+            .await;
+        inv.set_item(0, Some(stack)).await;
+    }
+    let mode = named_stack("minecraft:paper", 1).await;
+    let _ = mode
+        .set_typed_component(
+            DataComponent::CustomName,
+            TypedComponent::TextValue(TextComponent::text(&format!("Mode {}", compare.as_str()))),
+        )
+        .await;
+    mode.set_lore(vec![TextComponent::text("Click to cycle compare mode")])
+        .await;
+    inv.set_item(1, Some(mode)).await;
+    let amt = named_stack("minecraft:paper", amount.clamp(1, 64) as u8).await;
+    let _ = amt
+        .set_typed_component(
+            DataComponent::CustomName,
+            TypedComponent::TextValue(TextComponent::text(&format!("Amount {amount}"))),
+        )
+        .await;
+    amt.set_lore(vec![TextComponent::text(
+        "Click with a stack: amount = that count. Empty: +1 / right: -1",
+    )])
+    .await;
+    inv.set_item(2, Some(amt)).await;
 }
 
 async fn paint_network(inv: &Inventory, pos: &PosKey, start: u32, count: u32) {
@@ -2613,6 +2959,20 @@ async fn handle_click(
     }
     if kind == SessionKind::DiskDrive {
         // Slots 9..27 are padding in the drive screen: nothing to insert or take there.
+        fill_gui(gui_inv, &pos, kind).await;
+        inv.sync();
+        return;
+    }
+    if kind == SessionKind::Filter {
+        handle_filter_click(&pos, slot, click, cursor).await;
+        persist_pos(&player.get_world(), &pos);
+        fill_gui(gui_inv, &pos, kind).await;
+        inv.sync();
+        return;
+    }
+    if kind == SessionKind::Detector {
+        handle_detector_click(&pos, slot, click, cursor).await;
+        persist_pos(&player.get_world(), &pos);
         fill_gui(gui_inv, &pos, kind).await;
         inv.sync();
         return;
@@ -2668,7 +3028,9 @@ async fn handle_click(
                 let idx = match kind {
                     SessionKind::Grid => slot as usize,
                     SessionKind::Crafting => slot.saturating_sub(10) as usize,
-                    SessionKind::DiskDrive => slot.saturating_sub(9) as usize,
+                    SessionKind::DiskDrive | SessionKind::Filter | SessionKind::Detector => {
+                        slot.saturating_sub(9) as usize
+                    }
                 };
                 if let Some((name, amount)) = items.get(idx) {
                     let take = if matches!(click, ClickType::Right) {
@@ -2708,9 +3070,76 @@ async fn non_empty(item: Option<ItemStack>) -> Option<ItemStack> {
 
 fn top_size(kind: SessionKind) -> u32 {
     match kind {
-        SessionKind::DiskDrive => 27,
+        SessionKind::DiskDrive | SessionKind::Filter | SessionKind::Detector => 27,
         SessionKind::Crafting => 36,
         SessionKind::Grid => 54,
+    }
+}
+
+async fn handle_filter_click(pos: &PosKey, slot: i16, click: ClickType, cursor: Option<ItemStack>) {
+    let i = slot as usize;
+    if i >= logic::FILTER_SLOTS {
+        return;
+    }
+    let clear = matches!(click, ClickType::Right | ClickType::ShiftRight) && cursor.is_none();
+    let name = if clear {
+        None
+    } else if let Some(item) = cursor {
+        Some(plugin_item_id(&item).await)
+    } else {
+        None
+    };
+    if name.is_none() && !clear {
+        return;
+    }
+    STATE.with(|s| {
+        if let Some(m) = s.borrow_mut().machines.get_mut(pos) {
+            if i < m.filters.len() {
+                m.filters[i] = name;
+            }
+        }
+    });
+}
+
+async fn handle_detector_click(
+    pos: &PosKey,
+    slot: i16,
+    click: ClickType,
+    cursor: Option<ItemStack>,
+) {
+    match slot {
+        0 => handle_filter_click(pos, 0, click, cursor).await,
+        1 => {
+            STATE.with(|s| {
+                if let Some(m) = s.borrow_mut().machines.get_mut(pos) {
+                    m.compare = m.compare.next();
+                }
+            });
+        }
+        2 => {
+            if let Some(item) = cursor {
+                let n = i64::from(item.get_count().await);
+                STATE.with(|s| {
+                    if let Some(m) = s.borrow_mut().machines.get_mut(pos) {
+                        m.amount = n.max(1);
+                    }
+                });
+            } else {
+                let delta = if matches!(click, ClickType::Right | ClickType::ShiftRight) {
+                    -1
+                } else if matches!(click, ClickType::ShiftLeft) {
+                    10
+                } else {
+                    1
+                };
+                STATE.with(|s| {
+                    if let Some(m) = s.borrow_mut().machines.get_mut(pos) {
+                        m.amount = (m.amount + delta).max(0);
+                    }
+                });
+            }
+        }
+        _ => {}
     }
 }
 
@@ -2765,6 +3194,7 @@ async fn shift_from_player(
                 tracing::info!(slot = free, item = %name, "jos disk insert (shift)");
             }
         }
+        SessionKind::Filter | SessionKind::Detector => {}
         SessionKind::Grid | SessionKind::Crafting => {
             if let Some(amount) = transfer_amount(count) {
                 let inserted = take_from_network_insert(pos, &name, amount);
@@ -2967,7 +3397,10 @@ fn persist_world_disks(world: &World) {
         let st = s.borrow();
         for (k, m) in &st.machines {
             if k.world == wid
-                && (m.disks.iter().any(Option::is_some) || m.matrix.iter().any(Option::is_some))
+                && (m.disks.iter().any(Option::is_some)
+                    || m.matrix.iter().any(Option::is_some)
+                    || m.filters.iter().any(Option::is_some)
+                    || m.monitor.is_some())
             {
                 persist_nbt(world, k.pos(), &format!("jos:{}", m.path), m);
             }
@@ -3179,17 +3612,19 @@ async fn send_storage_view(player: &Player, screen_id: u8) {
     };
     let (used, capacity, any) = storage_totals(&pos);
     let view = match kind {
-        SessionKind::DiskDrive => protocol::StorageView {
-            container_id: u32::from(screen_id),
-            kind: protocol::VIEW_DRIVE,
-            connected: has_network(&pos),
-            used,
-            capacity,
-            entries: Vec::new(),
-            disks: drive_disks(&pos),
-            matrix: Vec::new(),
-            output: protocol::ViewStack::default(),
-        },
+        SessionKind::DiskDrive | SessionKind::Filter | SessionKind::Detector => {
+            protocol::StorageView {
+                container_id: u32::from(screen_id),
+                kind: protocol::VIEW_DRIVE,
+                connected: has_network(&pos),
+                used,
+                capacity,
+                entries: Vec::new(),
+                disks: drive_disks(&pos),
+                matrix: Vec::new(),
+                output: protocol::ViewStack::default(),
+            }
+        }
         SessionKind::Grid | SessionKind::Crafting => protocol::StorageView {
             container_id: u32::from(screen_id),
             kind: if kind == SessionKind::Grid {

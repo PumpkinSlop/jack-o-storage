@@ -62,7 +62,7 @@ Resource identity is generic (`Clone + Eq + Hash`) so fluids can land later with
 | autocrafting (`pattern`, `task`, autocrafter) | — | deferred |
 | wireless / portable grid | config keys only | deferred |
 | fluids | generic `Resource` only | deferred |
-| security, relay, detector, interface | config keys only | deferred |
+| security, relay | config keys only | deferred |
 | `refinedstorage-network-test` JUnit extension | — | not ported (Rust `#[test]` instead) |
 | Minecraft / Pumpkin WASM plugin | `jos-pumpkin` | v0.1 machines, grid, crafting grid, PF |
 
@@ -77,12 +77,13 @@ Resource identity is generic (`Clone + Eq + Hash`) so fluids can land later with
 - Network graph initialize / merge / split / remove
 - Controller (default 32,000 PF buffer), disk drive (8-slot tests), importer, exporter, grid watcher snapshot+delta
 - Query lexer, parser, syntax highlighter
+- Facing importer/exporter, filter GUIs, interface, external storage (facing IO), detector compare, constructor/destructor, storage monitor, 3-slot disk interface (see [docs/PARITY.md](docs/PARITY.md))
 
 **Deferred**
 
 - Autocrafting, wireless transmitters/grids, fluids as a first-class type
-- Security network, relays, detectors, interfaces, constructors/destructors
-- Creative disks, wireless grids, full vanilla recipe lookup, RS2 art
+- Security network, relays, upgrades, detector redstone output (host gap)
+- Creative disks, wireless grids, live external-storage write-through
 - RS2 `network-test` JUnit fixtures (`@NetworkTest`, `@AddNetworkNode`)
 - Energy WIT still takes owned `world` handles (guest re-gets the event world) — unused; PF is IPC now
 

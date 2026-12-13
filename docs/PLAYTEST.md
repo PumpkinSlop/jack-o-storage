@@ -11,7 +11,7 @@ Plugin: `artifacts/jos_pumpkin.wasm` (sha256 in `artifacts/jos_pumpkin.wasm.sha2
 
 ## In game
 
-1. `/jos kit` — controller, cable, disk drive, grid, crafting grid, importer, exporter, disks, silicon, processor.
+1. `/jos kit` — controller, cable, disk drive, grids, IO (importer/exporter/interface/external/constructor/destructor/detector/monitor/disk interface), disks, silicon, processor.
 2. Place **controller**.
 3. Place **cable** adjacent.
 4. Place **disk drive** adjacent to the cable.
@@ -20,6 +20,10 @@ Plugin: `artifacts/jos_pumpkin.wasm` (sha256 in `artifacts/jos_pumpkin.wasm.sha2
 7. Right-click the grid. Insert a stack (dirt). Extract with a click.
 8. `/jos pf` — stored PF, capacity 32000. A pumpkin-dynamics Stirling Dynamo adjacent to the Controller should raise stored PF (same `modkit-energy` map).
 9. Right-click **crafting grid**. Shift-clicking the result slot crafts oak logs from the network into planks when a log is stored.
+10. Importer/exporter: attach to a cable facing a chest. Filter GUI (empty = all). Interface does all six sides. External storage is facing-only.
+11. Constructor places a network block into air on its facing side. Destructor eats that block back into the network.
+12. Detector GUI: slot 0 resource, slot 1 compare mode, slot 2 amount. No redstone output (host gap).
+13. Storage monitor: right-click with an item to lock it; empty hand extracts a stack (sneak = 1).
 
 ## Join (textures)
 
