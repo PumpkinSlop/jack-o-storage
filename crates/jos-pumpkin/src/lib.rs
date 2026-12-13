@@ -8,6 +8,8 @@
 #![deny(missing_docs)]
 
 pub mod content;
+#[macro_use]
+pub mod global;
 pub mod nbt;
 pub mod pack;
 pub mod png;
