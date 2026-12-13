@@ -13,8 +13,8 @@ use jos_network::{
 };
 use jos_resource::FilterMode;
 use jos_storage::{
-    CompositeStorage, CompositeStorageImpl, EmptyActor, ItemStorageDisk, ItemStorageVariant,
-    Storage, StorageHandle,
+    CompositeStorage, CompositeStorageImpl, EmptyActor, ExternalStorage, ItemStorageDisk,
+    ItemStorageVariant, NoopExternalListener, Storage, StorageHandle, handle as storage_handle,
 };
 use pumpkin_plugin_api::commands::CommandHandler;
 use pumpkin_plugin_api::config_phase;
@@ -51,6 +51,7 @@ use pumpkin_plugin_api::{
 };
 
 use crate::content::{self, BlockDef, Fallback};
+use crate::external::{self, ChestBoundStorage, ChestSim, ChestSlot};
 use crate::logic::{self, CompareMode};
 use crate::nbt;
 use crate::pack;
@@ -218,6 +219,8 @@ enum SessionKind {
     DiskDrive,
     Filter,
     Detector,
+    Pattern,
+    Crafter,
 }
 
 struct Machine {
@@ -240,6 +243,14 @@ struct Machine {
     compare: CompareMode,
     /// Storage monitor locked resource.
     monitor: Option<String>,
+    /// Speed/stack upgrade item ids (4 slots).
+    upgrades: Vec<Option<String>>,
+    /// Last external-storage flush (name, amount) written to the facing chest.
+    external_flush: Vec<(String, i64)>,
+    /// Shared chest layout that caps [`ChestBoundStorage`] insert.
+    external_layout: Option<Rc<RefCell<ChestSim>>>,
+    /// Autocrafter encoded pattern JSON (9 slots).
+    patterns: Vec<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -617,6 +628,7 @@ const HORIZONTAL: &[&str] = &[
     "crafting_grid",
     "disk_interface",
     "storage_monitor",
+    "pattern_grid",
 ];
 /// Cable attachments: 6-way `facing` = the side the part sits on, cable core in the middle.
 const ATTACHMENTS: &[&str] = &[
@@ -1259,6 +1271,8 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
                     | "constructor"
                     | "destructor"
                     | "detector"
+                    | "pattern_grid"
+                    | "autocrafter"
             );
             if opens_gui && !ev.player.is_sneaking() {
                 // Always swallow the interact (vanilla would also try to use the held item),
@@ -1654,7 +1668,7 @@ async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
     }
     let _ = world.set_plugin_block_entity(pos, def.be_type);
     let usage = content::usage_for(def.path, &config);
-    let (composite, storage) = storage_for(def.path, &config);
+    let (composite, storage, external_layout) = storage_for(def.path, &config);
     let node = JosNode {
         network: RefCell::new(None),
         storage: storage.clone(),
@@ -1672,7 +1686,7 @@ async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
             "disk_interface" => vec![None; logic::DISK_INTERFACE_SLOTS],
             _ => Vec::new(),
         },
-        matrix: if def.path == "crafting_grid" {
+        matrix: if matches!(def.path, "crafting_grid" | "pattern_grid") {
             vec![None; MATRIX_SIZE]
         } else {
             Vec::new()
@@ -1683,6 +1697,14 @@ async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
         amount: 1,
         compare: CompareMode::GreaterEqual,
         monitor: None,
+        upgrades: vec![None; logic::UPGRADE_SLOTS],
+        external_flush: Vec::new(),
+        external_layout,
+        patterns: if def.path == "autocrafter" {
+            vec![None; logic::PATTERN_SLOTS]
+        } else {
+            Vec::new()
+        },
     };
     persist_nbt(world, pos, def.be_type, &machine);
     let key = PosKey::new(world, pos);
@@ -1748,7 +1770,21 @@ fn network_usage(ctrl: &PosKey) -> i64 {
                 } else {
                     drive_per
                 };
-                m.usage.get() + disks * per
+                let patterns = m.patterns.iter().filter(|p| p.is_some()).count() as i64;
+                let extra = if m.path == "autocrafter" {
+                    patterns * st.config.usage.autocrafter_per_pattern.get()
+                } else {
+                    0
+                };
+                let ups = logic::compact_upgrades(&m.upgrades);
+                m.usage.get()
+                    + disks * per
+                    + extra
+                    + logic::upgrade_energy(
+                        &ups,
+                        st.config.usage.speed_upgrade.get(),
+                        st.config.usage.stack_upgrade.get(),
+                    )
             })
             .sum()
     })
@@ -1980,20 +2016,23 @@ fn storage_for(
 ) -> (
     Option<CompositeStorageImpl<String>>,
     Option<StorageHandle<String>>,
+    Option<Rc<RefCell<ChestSim>>>,
 ) {
     match path {
         "disk_drive" | "disk_interface" => {
             let exposed = CompositeStorageImpl::new();
             let handle = exposed.handle();
-            (Some(exposed), Some(handle))
+            (Some(exposed), Some(handle), None)
         }
         "1k_storage_block" => (
             None,
             Some(ItemStorageDisk::create(ItemStorageVariant::OneK, config)),
+            None,
         ),
         "4k_storage_block" => (
             None,
             Some(ItemStorageDisk::create(ItemStorageVariant::FourK, config)),
+            None,
         ),
         "16k_storage_block" => (
             None,
@@ -2001,6 +2040,7 @@ fn storage_for(
                 ItemStorageVariant::SixteenK,
                 config,
             )),
+            None,
         ),
         "64k_storage_block" => (
             None,
@@ -2008,8 +2048,21 @@ fn storage_for(
                 ItemStorageVariant::SixtyFourK,
                 config,
             )),
+            None,
         ),
-        _ => (None, None),
+        "external_storage" => {
+            let layout = Rc::new(RefCell::new(ChestSim::vanilla_chest()));
+            let bound = ChestBoundStorage::new(layout.clone());
+            (
+                None,
+                Some(storage_handle(ExternalStorage::wrapping(
+                    storage_handle(bound),
+                    Box::new(NoopExternalListener),
+                ))),
+                Some(layout),
+            )
+        }
+        _ => (None, None, None),
     }
 }
 
@@ -2061,6 +2114,22 @@ fn persist_nbt(world: &World, pos: BlockPos, be_type: &str, machine: &Machine) {
         "amount": machine.amount,
         "compare": machine.compare.as_str(),
         "monitor": machine.monitor,
+        "upgrades": machine
+            .upgrades
+            .iter()
+            .map(|u| match u {
+                Some(n) => serde_json::Value::String(n.clone()),
+                None => serde_json::Value::Null,
+            })
+            .collect::<Vec<_>>(),
+        "patterns": machine
+            .patterns
+            .iter()
+            .map(|p| match p {
+                Some(n) => serde_json::Value::String(n.clone()),
+                None => serde_json::Value::Null,
+            })
+            .collect::<Vec<_>>(),
     });
     let bytes = nbt::write_be(be_type, &json.to_string());
     if let Err(e) = world.set_block_entity_nbt(pos, &bytes) {
@@ -2284,6 +2353,16 @@ fn restore_disks(world: &World, pos: BlockPos, json: &str) {
             .get("monitor")
             .and_then(serde_json::Value::as_str)
             .map(str::to_string);
+        if let Some(arr) = v.get("upgrades").and_then(|x| x.as_array()) {
+            for (i, u) in arr.iter().enumerate().take(machine.upgrades.len()) {
+                machine.upgrades[i] = u.as_str().map(str::to_string);
+            }
+        }
+        if let Some(arr) = v.get("patterns").and_then(|x| x.as_array()) {
+            for (i, p) in arr.iter().enumerate().take(machine.patterns.len()) {
+                machine.patterns[i] = p.as_str().map(str::to_string);
+            }
+        }
         let Some(arr) = v.get("disks").and_then(|x| x.as_array()) else {
             return;
         };
@@ -2354,13 +2433,15 @@ async fn tick_machine(event: &EventRef<'_, PluginBlockEntityTickEvent>, key: &Po
     match path {
         "importer" => io_import(world, key).await,
         "exporter" => io_export(world, key).await,
-        "interface" | "external_storage" => {
+        "interface" => {
             io_import(world, key).await;
             io_export(world, key).await;
         }
+        "external_storage" => tick_external(world, key).await,
         "constructor" => tick_constructor(world, key).await,
         "destructor" => tick_destructor(world, key).await,
         "detector" => tick_detector(key),
+        "autocrafter" => tick_autocrafter(key).await,
         _ => {}
     }
 }
@@ -2416,63 +2497,71 @@ fn network_count(key: &PosKey, name: &str) -> i64 {
 }
 
 async fn tick_constructor(world: &World, key: &PosKey) {
-    let Some(dest) = facing_neighbor(world, key) else {
-        return;
-    };
-    let state = world.get_block_state(dest.pos());
-    if !state.is_air {
-        return;
+    let ops = logic::work_ops(&machine_upgrades(key));
+    for _ in 0..ops {
+        let Some(dest) = facing_neighbor(world, key) else {
+            return;
+        };
+        let state = world.get_block_state(dest.pos());
+        if !state.is_air {
+            return;
+        }
+        let Some((name, _)) = network_items(key)
+            .into_iter()
+            .find(|(n, a)| *a > 0 && machine_allows(key, n))
+        else {
+            return;
+        };
+        let Some(block) = Block::from_name(&name) else {
+            return;
+        };
+        let place = block.get_default_state();
+        if extract_from_network(key, &name, 1) != 1 {
+            return;
+        }
+        world
+            .set_block_state(
+                dest.pos(),
+                place.id,
+                BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS,
+            )
+            .await;
+        persist_world_disks(world);
     }
-    let Some((name, _)) = network_items(key)
-        .into_iter()
-        .find(|(n, a)| *a > 0 && machine_allows(key, n))
-    else {
-        return;
-    };
-    let Some(block) = Block::from_name(&name) else {
-        return;
-    };
-    let place = block.get_default_state();
-    if extract_from_network(key, &name, 1) != 1 {
-        return;
-    }
-    world
-        .set_block_state(
-            dest.pos(),
-            place.id,
-            BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS,
-        )
-        .await;
-    persist_world_disks(world);
 }
 
 async fn tick_destructor(world: &World, key: &PosKey) {
-    let Some(target) = facing_neighbor(world, key) else {
-        return;
-    };
-    let pos = target.pos();
-    if def_at(world, pos).is_some() {
-        return;
+    let ops = logic::work_ops(&machine_upgrades(key));
+    for _ in 0..ops {
+        let Some(target) = facing_neighbor(world, key) else {
+            return;
+        };
+        let pos = target.pos();
+        if def_at(world, pos).is_some() {
+            return;
+        }
+        let state = world.get_block_state(pos);
+        if state.is_air || state.is_liquid {
+            return;
+        }
+        let name = namespaced(&state.block_name);
+        if !machine_allows(key, &name) {
+            return;
+        }
+        if take_from_network_insert(key, &name, 1) != 1 {
+            return;
+        }
+        let _ = world
+            .break_block(
+                pos,
+                false,
+                BlockFlags::NOTIFY_NEIGHBORS
+                    | BlockFlags::NOTIFY_LISTENERS
+                    | BlockFlags::SKIP_DROPS,
+            )
+            .await;
+        persist_world_disks(world);
     }
-    let state = world.get_block_state(pos);
-    if state.is_air || state.is_liquid {
-        return;
-    }
-    let name = namespaced(&state.block_name);
-    if !machine_allows(key, &name) {
-        return;
-    }
-    if take_from_network_insert(key, &name, 1) != 1 {
-        return;
-    }
-    let _ = world
-        .break_block(
-            pos,
-            false,
-            BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS | BlockFlags::SKIP_DROPS,
-        )
-        .await;
-    persist_world_disks(world);
 }
 
 fn tick_detector(key: &PosKey) {
@@ -2490,6 +2579,194 @@ fn tick_detector(key: &PosKey) {
     };
     let on = compare.matches(stored, amount);
     tracing::debug!(stored, amount, on, "jos detector");
+}
+
+fn storage_snapshot(key: &PosKey) -> Vec<(String, i64)> {
+    STATE.with(|s| {
+        s.borrow()
+            .machines
+            .get(key)
+            .and_then(|m| m.storage.as_ref())
+            .map(|h| {
+                h.borrow()
+                    .get_all()
+                    .into_iter()
+                    .filter(|a| a.amount > 0)
+                    .map(|a| (a.resource, a.amount))
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+fn sync_storage_to(key: &PosKey, items: &[(String, i64)]) {
+    STATE.with(|s| {
+        let st = s.borrow();
+        let Some(h) = st.machines.get(key).and_then(|m| m.storage.clone()) else {
+            return;
+        };
+        drop(st);
+        let current: HashMap<String, i64> = h
+            .borrow()
+            .get_all()
+            .into_iter()
+            .filter(|ra| ra.amount > 0)
+            .map(|ra| (ra.resource, ra.amount))
+            .collect();
+        let wanted: HashMap<String, i64> = items.iter().filter(|(_, a)| *a > 0).cloned().collect();
+        for (n, old) in &current {
+            let new = wanted.get(n).copied().unwrap_or(0);
+            if old > &new {
+                if let Some(d) = transfer_amount(old - new) {
+                    h.borrow_mut().extract(n, d, Action::Execute, &EmptyActor);
+                }
+            }
+        }
+        for (n, new) in items {
+            let old = current.get(n).copied().unwrap_or(0);
+            if *new > old {
+                if let Some(d) = transfer_amount(*new - old) {
+                    h.borrow_mut().insert(n, d, Action::Execute, &EmptyActor);
+                }
+            }
+        }
+    });
+}
+
+async fn read_chest_sim(inv: &Inventory, key: &PosKey) -> ChestSim {
+    let size = inv.get_size() as usize;
+    let mut sim = ChestSim::empty(size, external::DEFAULT_MAX_STACK);
+    for (i, slot) in sim.slots.iter_mut().enumerate() {
+        let Some(item) = inv.get_item(i as u32) else {
+            continue;
+        };
+        let name = plugin_item_id(&item).await;
+        let count = i64::from(item.get_count().await);
+        if count <= 0 {
+            continue;
+        }
+        let max = i64::from(item.get_max_count().await).max(1);
+        let blocked = !machine_allows(key, &name);
+        *slot = ChestSlot {
+            item: Some(name),
+            count,
+            max_stack: max,
+            blocked,
+        };
+    }
+    sim
+}
+
+async fn write_chest_from_sim(inv: &Inventory, sim: &ChestSim) {
+    let size = (inv.get_size() as usize).min(sim.slots.len());
+    for (i, slot) in sim.slots.iter().enumerate().take(size) {
+        if slot.blocked {
+            continue;
+        }
+        let stack = match (&slot.item, slot.count) {
+            (Some(name), n) if n > 0 => {
+                let n = n.min(slot.max_stack).clamp(1, 255) as u8;
+                Some(named_stack(name, n).await)
+            }
+            _ => None,
+        };
+        inv.set_item(i as u32, stack).await;
+    }
+}
+
+/// Facing chest is a live network source: grid insert/extract hits the cache
+/// (insert capped by simulated free slots). This tick merges cache Δ and chest Δ
+/// vs last, writes the fitted result, and routes overflow to other storage.
+async fn tick_external(world: &World, key: &PosKey) {
+    let Some(dest) = facing_neighbor(world, key) else {
+        return;
+    };
+    let be = world.get_block_entity(dest.pos());
+    let Some(inv) = be.and_then(container_inv) else {
+        return;
+    };
+    let world_sim = read_chest_sim(&inv, key).await;
+    let chest = world_sim.allowed_totals();
+    let cache = external::amounts_from_pairs(&storage_snapshot(key));
+    let last = STATE.with(|s| {
+        s.borrow()
+            .machines
+            .get(key)
+            .map(|m| external::amounts_from_pairs(&m.external_flush))
+            .unwrap_or_default()
+    });
+    let merged = external::reconcile_external(&last, &cache, &chest);
+    let (write_sim, fitted, overflow) = external::fit_into_chest(&world_sim, &merged);
+    let fitted_pairs = external::pairs_from_amounts(&fitted);
+    sync_storage_to(key, &fitted_pairs);
+    STATE.with(|s| {
+        if let Some(m) = s.borrow_mut().machines.get_mut(key) {
+            if let Some(layout) = &m.external_layout {
+                *layout.borrow_mut() = write_sim.clone();
+            }
+            m.external_flush = fitted_pairs;
+        }
+    });
+    write_chest_from_sim(&inv, &write_sim).await;
+    for (name, amt) in overflow {
+        take_from_network_insert(key, &name, amt);
+    }
+}
+
+fn parse_pattern(json: &str) -> Option<(Vec<Option<String>>, String, u8)> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let ins = v.get("in")?.as_array()?;
+    if ins.len() != MATRIX_SIZE {
+        return None;
+    }
+    let mut grid = Vec::with_capacity(MATRIX_SIZE);
+    for e in ins {
+        grid.push(if e.is_null() {
+            None
+        } else {
+            Some(e.as_str()?.to_string())
+        });
+    }
+    let out = v.get("out")?.as_str()?.to_string();
+    let count = u8::try_from(v.get("count")?.as_u64()?).ok()?;
+    (count > 0).then_some((grid, out, count))
+}
+
+async fn tick_autocrafter(key: &PosKey) {
+    let patterns: Vec<String> = STATE.with(|s| {
+        s.borrow()
+            .machines
+            .get(key)
+            .map(|m| m.patterns.iter().filter_map(Clone::clone).collect())
+            .unwrap_or_default()
+    });
+    let ops = logic::work_ops(&machine_upgrades(key)).max(1);
+    let mut crafted = 0u32;
+    for json in patterns {
+        if crafted >= ops {
+            break;
+        }
+        let Some((grid, out, count)) = parse_pattern(&json) else {
+            continue;
+        };
+        let mut need: HashMap<String, i64> = HashMap::new();
+        for n in grid.into_iter().flatten() {
+            *need.entry(n).or_insert(0) += 1;
+        }
+        if need.is_empty() {
+            continue;
+        }
+        if need.iter().any(|(n, a)| network_count(key, n) < *a) {
+            continue;
+        }
+        for (n, a) in &need {
+            if extract_from_network(key, n, *a) != *a {
+                return;
+            }
+        }
+        take_from_network_insert(key, &out, i64::from(count));
+        crafted += 1;
+    }
 }
 
 async fn handle_monitor(player: &Player, key: &PosKey) {
@@ -2560,96 +2837,129 @@ async fn handle_monitor(player: &Player, key: &PosKey) {
     );
 }
 
+fn machine_upgrades(key: &PosKey) -> Vec<String> {
+    STATE.with(|s| {
+        s.borrow()
+            .machines
+            .get(key)
+            .map(|m| logic::compact_upgrades(&m.upgrades))
+            .unwrap_or_default()
+    })
+}
+
 async fn io_import(world: &World, key: &PosKey) {
-    for n in io_neighbors(world, key) {
-        let be = world.get_block_entity(n.pos());
-        let Some(inv) = be.and_then(container_inv) else {
-            continue;
-        };
-        let size = inv.get_size();
-        let sided = inv.is_sided();
-        let face = ContainerFace::Down;
-        let slots: Vec<u32> = if sided {
-            inv.slots_for_face(face)
-        } else {
-            (0..size).collect()
-        };
-        for slot in slots {
-            let Some(item) = inv.get_item(slot) else {
+    let ups = machine_upgrades(key);
+    let qty = logic::transfer_qty(&ups);
+    let ops = logic::work_ops(&ups);
+    for _ in 0..ops {
+        let mut moved = false;
+        for n in io_neighbors(world, key) {
+            let be = world.get_block_entity(n.pos());
+            let Some(inv) = be.and_then(container_inv) else {
                 continue;
             };
-            if sided
-                && !inv
-                    .can_take_item_through_face(slot, item.clone().await, face)
-                    .await
-            {
-                continue;
-            }
-            let name = item.get_registry_key().await;
-            if !machine_allows(key, &name) {
-                continue;
-            }
-            let count = i64::from(item.get_count().await);
-            let taken = take_from_network_insert(key, &name, count);
-            if taken <= 0 {
-                continue;
-            }
-            let remain = count - taken;
-            if remain <= 0 {
-                inv.set_item(slot, None).await;
+            let size = inv.get_size();
+            let sided = inv.is_sided();
+            let face = ContainerFace::Down;
+            let slots: Vec<u32> = if sided {
+                inv.slots_for_face(face)
             } else {
-                item.set_count(remain as u8).await;
-                inv.set_item(slot, Some(item)).await;
+                (0..size).collect()
+            };
+            for slot in slots {
+                let Some(item) = inv.get_item(slot) else {
+                    continue;
+                };
+                if sided
+                    && !inv
+                        .can_take_item_through_face(slot, item.clone().await, face)
+                        .await
+                {
+                    continue;
+                }
+                let name = item.get_registry_key().await;
+                if !machine_allows(key, &name) {
+                    continue;
+                }
+                let count = i64::from(item.get_count().await).min(qty);
+                let taken = take_from_network_insert(key, &name, count);
+                if taken <= 0 {
+                    continue;
+                }
+                let remain = i64::from(item.get_count().await) - taken;
+                if remain <= 0 {
+                    inv.set_item(slot, None).await;
+                } else {
+                    item.set_count(remain as u8).await;
+                    inv.set_item(slot, Some(item)).await;
+                }
+                persist_world_disks(world);
+                moved = true;
+                break;
             }
-            persist_world_disks(world);
-            return;
+            if moved {
+                break;
+            }
+        }
+        if !moved {
+            break;
         }
     }
 }
 
 async fn io_export(world: &World, key: &PosKey) {
-    let Some((name, amount)) = network_items(key)
-        .into_iter()
-        .find(|(n, a)| *a > 0 && machine_allows(key, n))
-    else {
-        return;
-    };
-    for n in io_neighbors(world, key) {
-        let be = world.get_block_entity(n.pos());
-        let Some(inv) = be.and_then(container_inv) else {
-            continue;
-        };
-        let Some(n) = transfer_amount(amount.min(64)) else {
+    let ups = machine_upgrades(key);
+    let qty = logic::transfer_qty(&ups);
+    let ops = logic::work_ops(&ups);
+    for _ in 0..ops {
+        let Some((name, amount)) = network_items(key)
+            .into_iter()
+            .find(|(n, a)| *a > 0 && machine_allows(key, n))
+        else {
             return;
         };
-        let stack = named_stack(&name, n as u8).await;
-        let face = ContainerFace::Up;
-        if inv.is_sided() {
-            let slots = inv.slots_for_face(face);
-            let mut ok = false;
-            for slot in slots {
-                if inv
-                    .can_place_item_through_face(slot, Some(stack.clone().await), Some(face))
-                    .await
-                {
-                    ok = true;
-                    break;
+        let Some(want) = transfer_amount(amount.min(qty)) else {
+            return;
+        };
+        let mut moved_any = false;
+        for n in io_neighbors(world, key) {
+            let be = world.get_block_entity(n.pos());
+            let Some(inv) = be.and_then(container_inv) else {
+                continue;
+            };
+            let stack = named_stack(&name, want as u8).await;
+            let face = ContainerFace::Up;
+            if inv.is_sided() {
+                let slots = inv.slots_for_face(face);
+                let mut ok = false;
+                for slot in slots {
+                    if inv
+                        .can_place_item_through_face(slot, Some(stack.clone().await), Some(face))
+                        .await
+                    {
+                        ok = true;
+                        break;
+                    }
+                }
+                if !ok {
+                    continue;
                 }
             }
-            if !ok {
-                continue;
+            let leftover = inv.add_item(stack).await;
+            let left = match leftover {
+                Some(s) => i64::from(s.get_count().await),
+                None => 0,
+            };
+            let moved = want - left;
+            if moved > 0 {
+                extract_from_network(key, &name, moved);
+                persist_world_disks(world);
+                moved_any = true;
+                break;
             }
         }
-        let leftover = inv.add_item(stack).await;
-        let left = match leftover {
-            Some(s) => i64::from(s.get_count().await),
-            None => 0,
-        };
-        let moved = n - left;
-        if moved > 0 {
-            extract_from_network(key, &name, moved);
-            persist_world_disks(world);
-            return;
+        if !moved_any {
+            break;
         }
     }
 }
@@ -2837,6 +3147,8 @@ fn should_open(player: &Player, pos: &PosKey) -> bool {
 async fn open_gui(player: &Player, pos: PosKey, path: &str) {
     let (screen, fallback, kind) = match path {
         "crafting_grid" => (Screen::Generic9x4, "Crafting Grid", SessionKind::Crafting),
+        "pattern_grid" => (Screen::Generic9x4, "Pattern Grid", SessionKind::Pattern),
+        "autocrafter" => (Screen::Generic9x3, "Autocrafter", SessionKind::Crafter),
         "disk_drive" => (Screen::Generic9x3, "Disk Drive", SessionKind::DiskDrive),
         "disk_interface" => (Screen::Generic9x3, "Disk Interface", SessionKind::DiskDrive),
         "detector" => (Screen::Generic9x3, "Detector", SessionKind::Detector),
@@ -2932,6 +3244,61 @@ async fn fill_gui(inv: &Inventory, pos: &PosKey, kind: SessionKind) {
         SessionKind::Detector => {
             paint_detector(inv, pos).await;
         }
+        SessionKind::Pattern => {
+            for (i, m) in matrix_snapshot(pos).into_iter().enumerate() {
+                if let Some((n, c)) = m {
+                    inv.set_item(i as u32, Some(named_stack(&n, c).await)).await;
+                }
+            }
+            if let Some(out) = craft_preview(pos).await {
+                let stack = jos_stack(logic::PATTERN_ITEM, 1).await;
+                let _ = stack
+                    .set_typed_component(
+                        DataComponent::CustomName,
+                        TypedComponent::TextValue(TextComponent::text(&format!(
+                            "Encode {} x{}",
+                            content::label_name(&out.name),
+                            out.count
+                        ))),
+                    )
+                    .await;
+                stack
+                    .set_lore(vec![TextComponent::text(
+                        "Click: encode this recipe onto a Pattern",
+                    )])
+                    .await;
+                inv.set_item(9, Some(stack)).await;
+            }
+            paint_network(inv, pos, 10, 26).await;
+        }
+        SessionKind::Crafter => {
+            let patterns: Vec<Option<String>> = STATE.with(|s| {
+                s.borrow()
+                    .machines
+                    .get(pos)
+                    .map(|m| m.patterns.clone())
+                    .unwrap_or_default()
+            });
+            for (i, p) in patterns.into_iter().enumerate() {
+                if let Some(json) = p {
+                    let stack = jos_stack(logic::PATTERN_ITEM, 1).await;
+                    stack.set_string("jos", "pattern", &json).await;
+                    if let Some((_, out, count)) = parse_pattern(&json) {
+                        let _ = stack
+                            .set_typed_component(
+                                DataComponent::CustomName,
+                                TypedComponent::TextValue(TextComponent::text(&format!(
+                                    "Pattern {} x{count}",
+                                    content::label_name(&out)
+                                ))),
+                            )
+                            .await;
+                    }
+                    inv.set_item(i as u32, Some(stack)).await;
+                }
+            }
+            paint_upgrades(inv, pos).await;
+        }
     }
 }
 
@@ -2970,6 +3337,33 @@ async fn paint_filters(inv: &Inventory, pos: &PosKey) {
         .await;
     inv.set_item(logic::FILTER_MODE_SLOT as u32, Some(mode_stack))
         .await;
+    paint_upgrades(inv, pos).await;
+}
+
+async fn paint_upgrades(inv: &Inventory, pos: &PosKey) {
+    let path = STATE.with(|s| s.borrow().machines.get(pos).map(|m| m.path));
+    if !path.is_some_and(logic::has_upgrade_gui) {
+        return;
+    }
+    let upgrades: Vec<Option<String>> = STATE.with(|s| {
+        s.borrow()
+            .machines
+            .get(pos)
+            .map(|m| m.upgrades.clone())
+            .unwrap_or_default()
+    });
+    for (i, u) in upgrades.into_iter().take(logic::UPGRADE_SLOTS).enumerate() {
+        if let Some(name) = u {
+            let stack = jos_stack(&name, 1).await;
+            stack
+                .set_lore(vec![TextComponent::text(
+                    "Upgrade. Click with speed/stack to set. Right-click: clear",
+                )])
+                .await;
+            inv.set_item((logic::UPGRADE_SLOT0 + i) as u32, Some(stack))
+                .await;
+        }
+    }
 }
 
 async fn paint_detector(inv: &Inventory, pos: &PosKey) {
@@ -3069,9 +3463,30 @@ async fn handle_click(
         inv.sync();
         return;
     }
+    if kind == SessionKind::Crafter {
+        handle_crafter_click(&pos, slot, click, cursor).await;
+        persist_pos(&player.get_world(), &pos);
+        fill_gui(gui_inv, &pos, kind).await;
+        inv.sync();
+        return;
+    }
     if kind == SessionKind::Detector {
         handle_detector_click(&pos, slot, click, cursor).await;
         persist_pos(&player.get_world(), &pos);
+        fill_gui(gui_inv, &pos, kind).await;
+        inv.sync();
+        return;
+    }
+    if kind == SessionKind::Pattern && (0..10).contains(&slot) {
+        let shift = matches!(click, ClickType::ShiftLeft | ClickType::ShiftRight);
+        let button = u8::from(matches!(click, ClickType::Right | ClickType::ShiftRight));
+        if slot == 9 {
+            encode_pattern(player, &pos).await;
+        } else {
+            matrix_click(player, &pos, slot as usize, button, shift).await;
+        }
+        persist_pos(&player.get_world(), &pos);
+        persist_network(&player.get_world(), &pos);
         fill_gui(gui_inv, &pos, kind).await;
         inv.sync();
         return;
@@ -3126,10 +3541,13 @@ async fn handle_click(
                 let items = network_items(&pos);
                 let idx = match kind {
                     SessionKind::Grid => slot as usize,
-                    SessionKind::Crafting => slot.saturating_sub(10) as usize,
-                    SessionKind::DiskDrive | SessionKind::Filter | SessionKind::Detector => {
-                        slot.saturating_sub(9) as usize
+                    SessionKind::Crafting | SessionKind::Pattern => {
+                        slot.saturating_sub(10) as usize
                     }
+                    SessionKind::DiskDrive
+                    | SessionKind::Filter
+                    | SessionKind::Detector
+                    | SessionKind::Crafter => slot.saturating_sub(9) as usize,
                 };
                 if let Some((name, amount)) = items.get(idx) {
                     let take = if matches!(click, ClickType::Right) {
@@ -3169,14 +3587,21 @@ async fn non_empty(item: Option<ItemStack>) -> Option<ItemStack> {
 
 fn top_size(kind: SessionKind) -> u32 {
     match kind {
-        SessionKind::DiskDrive | SessionKind::Filter | SessionKind::Detector => 27,
-        SessionKind::Crafting => 36,
+        SessionKind::DiskDrive
+        | SessionKind::Filter
+        | SessionKind::Detector
+        | SessionKind::Crafter => 27,
+        SessionKind::Crafting | SessionKind::Pattern => 36,
         SessionKind::Grid => 54,
     }
 }
 
 async fn handle_filter_click(pos: &PosKey, slot: i16, click: ClickType, cursor: Option<ItemStack>) {
     let i = slot as usize;
+    if (logic::UPGRADE_SLOT0..logic::UPGRADE_SLOT0 + logic::UPGRADE_SLOTS).contains(&i) {
+        handle_upgrade_click(pos, i - logic::UPGRADE_SLOT0, click, cursor).await;
+        return;
+    }
     if i == logic::FILTER_MODE_SLOT {
         STATE.with(|s| {
             if let Some(m) = s.borrow_mut().machines.get_mut(pos) {
@@ -3203,6 +3628,43 @@ async fn handle_filter_click(pos: &PosKey, slot: i16, click: ClickType, cursor: 
         if let Some(m) = s.borrow_mut().machines.get_mut(pos) {
             if i < m.filters.len() {
                 m.filters[i] = name;
+            }
+        }
+    });
+}
+
+async fn handle_upgrade_click(
+    pos: &PosKey,
+    slot: usize,
+    click: ClickType,
+    cursor: Option<ItemStack>,
+) {
+    if slot >= logic::UPGRADE_SLOTS {
+        return;
+    }
+    let clear = matches!(click, ClickType::Right | ClickType::ShiftRight) && cursor.is_none();
+    if clear {
+        STATE.with(|s| {
+            if let Some(m) = s.borrow_mut().machines.get_mut(pos) {
+                if slot < m.upgrades.len() {
+                    m.upgrades[slot] = None;
+                }
+            }
+        });
+        return;
+    }
+    let Some(item) = cursor else {
+        return;
+    };
+    let name = plugin_item_id(&item).await;
+    let existing = machine_upgrades(pos);
+    if !logic::can_accept_upgrade(&existing, &name) {
+        return;
+    }
+    STATE.with(|s| {
+        if let Some(m) = s.borrow_mut().machines.get_mut(pos) {
+            if slot < m.upgrades.len() {
+                m.upgrades[slot] = Some(name);
             }
         }
     });
@@ -3301,8 +3763,8 @@ async fn shift_from_player(
                 tracing::info!(slot = free, item = %name, "jos disk insert (shift)");
             }
         }
-        SessionKind::Filter | SessionKind::Detector => {}
-        SessionKind::Grid | SessionKind::Crafting => {
+        SessionKind::Filter | SessionKind::Detector | SessionKind::Crafter => {}
+        SessionKind::Grid | SessionKind::Crafting | SessionKind::Pattern => {
             if let Some(amount) = transfer_amount(count) {
                 let inserted = take_from_network_insert(pos, &name, amount);
                 tracing::info!(resource = %name, amount, inserted, "jos grid insert (shift)");
@@ -3719,20 +4181,21 @@ async fn send_storage_view(player: &Player, screen_id: u8) {
     };
     let (used, capacity, any) = storage_totals(&pos);
     let view = match kind {
-        SessionKind::DiskDrive | SessionKind::Filter | SessionKind::Detector => {
-            protocol::StorageView {
-                container_id: u32::from(screen_id),
-                kind: protocol::VIEW_DRIVE,
-                connected: has_network(&pos),
-                used,
-                capacity,
-                entries: Vec::new(),
-                disks: drive_disks(&pos),
-                matrix: Vec::new(),
-                output: protocol::ViewStack::default(),
-            }
-        }
-        SessionKind::Grid | SessionKind::Crafting => protocol::StorageView {
+        SessionKind::DiskDrive
+        | SessionKind::Filter
+        | SessionKind::Detector
+        | SessionKind::Crafter => protocol::StorageView {
+            container_id: u32::from(screen_id),
+            kind: protocol::VIEW_DRIVE,
+            connected: has_network(&pos),
+            used,
+            capacity,
+            entries: Vec::new(),
+            disks: drive_disks(&pos),
+            matrix: Vec::new(),
+            output: protocol::ViewStack::default(),
+        },
+        SessionKind::Grid | SessionKind::Crafting | SessionKind::Pattern => protocol::StorageView {
             container_id: u32::from(screen_id),
             kind: if kind == SessionKind::Grid {
                 protocol::VIEW_GRID
@@ -3751,7 +4214,7 @@ async fn send_storage_view(player: &Player, screen_id: u8) {
                 })
                 .collect(),
             disks: Vec::new(),
-            matrix: if kind == SessionKind::Crafting {
+            matrix: if matches!(kind, SessionKind::Crafting | SessionKind::Pattern) {
                 matrix_snapshot(&pos)
                     .into_iter()
                     .map(|m| match m {
@@ -4064,6 +4527,93 @@ async fn matrix_click(player: &Player, pos: &PosKey, slot: usize, button: u8, sh
             }
         }
     }
+}
+
+async fn encode_pattern(player: &Player, pos: &PosKey) {
+    let Some(out) = craft_preview(pos).await else {
+        return;
+    };
+    let snap = matrix_snapshot(pos);
+    let ins: Vec<serde_json::Value> = snap
+        .iter()
+        .map(|s| match s {
+            Some((n, _)) => serde_json::Value::String(n.clone()),
+            None => serde_json::Value::Null,
+        })
+        .collect();
+    let json = serde_json::json!({
+        "in": ins,
+        "out": out.name,
+        "count": out.count,
+    })
+    .to_string();
+    let stack = jos_stack(logic::PATTERN_ITEM, 1).await;
+    stack.set_string("jos", "pattern", &json).await;
+    let _ = stack
+        .set_typed_component(
+            DataComponent::CustomName,
+            TypedComponent::TextValue(TextComponent::text(&format!(
+                "Pattern {} x{}",
+                content::label_name(&out.name),
+                out.count
+            ))),
+        )
+        .await;
+    let inv = player.get_inventory();
+    if inv.get_cursor_item().is_none() {
+        inv.set_cursor_item(Some(stack)).await;
+    } else {
+        let leftover = inv.give_item(stack, true).await;
+        if leftover.is_some() {
+            player.send_system_message(TextComponent::text("Inventory full"), true);
+        }
+    }
+}
+
+async fn handle_crafter_click(
+    pos: &PosKey,
+    slot: i16,
+    click: ClickType,
+    cursor: Option<ItemStack>,
+) {
+    let i = slot as usize;
+    if (logic::UPGRADE_SLOT0..logic::UPGRADE_SLOT0 + logic::UPGRADE_SLOTS).contains(&i) {
+        handle_upgrade_click(pos, i - logic::UPGRADE_SLOT0, click, cursor).await;
+        return;
+    }
+    if i >= logic::PATTERN_SLOTS {
+        return;
+    }
+    let clear = matches!(click, ClickType::Right | ClickType::ShiftRight) && cursor.is_none();
+    if clear {
+        STATE.with(|s| {
+            if let Some(m) = s.borrow_mut().machines.get_mut(pos) {
+                if i < m.patterns.len() {
+                    m.patterns[i] = None;
+                }
+            }
+        });
+        return;
+    }
+    let Some(item) = cursor else {
+        return;
+    };
+    if plugin_item_id(&item).await != logic::PATTERN_ITEM {
+        return;
+    }
+    let Some(json) = item.get_string("jos", "pattern").await else {
+        return;
+    };
+    if parse_pattern(&json).is_none() {
+        return;
+    }
+    STATE.with(|s| {
+        if let Some(m) = s.borrow_mut().machines.get_mut(pos) {
+            if i < m.patterns.len() {
+                m.patterns[i] = Some(json);
+            }
+        }
+    });
 }
 
 /// Drag distribution: puts up to `count` of the cursor stack into an empty or matching matrix slot.

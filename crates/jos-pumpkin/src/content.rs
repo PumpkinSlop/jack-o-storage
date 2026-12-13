@@ -216,6 +216,9 @@ pub const BLOCKS: &[BlockDef] = &[
         vanilla_item: "minecraft:stone",
         color: [0xE0, 0x7A, 0x1F],
     },
+    // Autocraft batch: append only. Worlds store raw block-state ids.
+    mac("jos:pattern_grid", "pattern_grid", [0x4C, 0xC8, 0x9A], true),
+    mac("jos:autocrafter", "autocrafter", [0x8D, 0x6E, 0x63], true),
 ];
 
 /// Crafting ingredients, processors, disks.
@@ -393,6 +396,34 @@ pub const ITEMS_V2: &[ItemDef] = &[
         [0xA0, 0xA0, 0xB0],
         false,
     ),
+    it(
+        "jos:upgrade",
+        "upgrade",
+        "minecraft:paper",
+        [0x90, 0xA4, 0xAE],
+        false,
+    ),
+    it(
+        "jos:speed_upgrade",
+        "speed_upgrade",
+        "minecraft:sugar",
+        [0x4C, 0xAF, 0x50],
+        false,
+    ),
+    it(
+        "jos:stack_upgrade",
+        "stack_upgrade",
+        "minecraft:sticky_piston",
+        [0x8D, 0x6E, 0x63],
+        false,
+    ),
+    it(
+        "jos:pattern",
+        "pattern",
+        "minecraft:paper",
+        [0xFF, 0xEC, 0xB3],
+        false,
+    ),
 ];
 
 /// All plugin items, in registration order of their lists.
@@ -456,6 +487,8 @@ pub fn translation_entries_en_us() -> Vec<(String, String)> {
         gui_translation_key("disk_interface"),
         "Disk Interface".into(),
     ));
+    out.push((gui_translation_key("pattern_grid"), "Pattern Grid".into()));
+    out.push((gui_translation_key("autocrafter"), "Autocrafter".into()));
     out
 }
 
@@ -506,6 +539,12 @@ pub fn display_name(path: &str) -> &'static str {
         "raw_advanced_processor" => "Raw Advanced Processor",
         "machine_casing" => "Machine Casing",
         "storage_housing" => "Storage Housing",
+        "upgrade" => "Upgrade",
+        "speed_upgrade" => "Speed Upgrade",
+        "stack_upgrade" => "Stack Upgrade",
+        "pattern" => "Pattern",
+        "pattern_grid" => "Pattern Grid",
+        "autocrafter" => "Autocrafter",
         _ => "Unknown",
     }
 }
@@ -578,6 +617,12 @@ pub fn kit_names() -> Vec<&'static str> {
         "jos:4k_storage_disk",
         "jos:silicon",
         "jos:basic_processor",
+        "jos:upgrade",
+        "jos:speed_upgrade",
+        "jos:stack_upgrade",
+        "jos:pattern",
+        "jos:pattern_grid",
+        "jos:autocrafter",
     ]
 }
 
@@ -593,6 +638,8 @@ pub fn usage_for(path: &str, config: &EnergyConfig) -> PumpkinFlux {
         "detector" => config.usage.detector,
         "grid" => config.usage.grid,
         "crafting_grid" => config.usage.crafting_grid,
+        "pattern_grid" => config.usage.pattern_grid,
+        "autocrafter" => config.usage.autocrafter,
         "disk_drive" => config.usage.disk_drive,
         "disk_interface" => config.usage.disk_interface,
         "constructor" => config.usage.constructor,
@@ -649,13 +696,15 @@ mod tests {
         assert!(block_by_name("jos:controller").is_some());
         assert!(block_by_name("crafting_grid").is_some());
         assert_eq!(block_by_name("cable").unwrap().fallback, Fallback::Cable);
-        assert_eq!(BLOCKS.len(), 21);
+        assert_eq!(BLOCKS.len(), 23);
         assert_eq!(BLOCKS[18].name, DISK_DRIVE_DISKS);
         assert!(BLOCKS[18].is_variant());
         assert_eq!(BLOCKS[19].name, "jos:creative_controller");
-        // Controller lit states appended last so earlier ids never move.
-        assert_eq!(BLOCKS.last().unwrap().name, CONTROLLER_LIT);
-        assert!(BLOCKS.last().unwrap().is_variant());
+        // Controller lit stays at this index so earlier ids never move.
+        assert_eq!(BLOCKS[20].name, CONTROLLER_LIT);
+        assert!(BLOCKS[20].is_variant());
+        assert_eq!(BLOCKS[21].name, "jos:pattern_grid");
+        assert_eq!(BLOCKS.last().unwrap().name, "jos:autocrafter");
         assert_eq!(ITEMS.len(), 18, "append new items to ITEMS_V2, not ITEMS");
         assert!(item_by_name("1k_storage_disk").unwrap().disk);
         assert_eq!(display_name("jos:controller"), "Controller");

@@ -10,6 +10,21 @@ pub const FILTER_SLOTS: usize = 9;
 pub const FILTER_MODE_SLOT: usize = 9;
 /// Disk Interface disk slots (RS2: 3).
 pub const DISK_INTERFACE_SLOTS: usize = 3;
+/// Upgrade slots (RS2: 4) on the third row of Generic9x3.
+pub const UPGRADE_SLOTS: usize = 4;
+/// First upgrade chest slot (18..21).
+pub const UPGRADE_SLOT0: usize = 18;
+/// Autocrafter pattern slots.
+pub const PATTERN_SLOTS: usize = 9;
+
+/// Speed upgrade item id.
+pub const SPEED_UPGRADE: &str = "jos:speed_upgrade";
+/// Stack upgrade item id.
+pub const STACK_UPGRADE: &str = "jos:stack_upgrade";
+/// Blank upgrade item id.
+pub const BLANK_UPGRADE: &str = "jos:upgrade";
+/// Encoded pattern item id.
+pub const PATTERN_ITEM: &str = "jos:pattern";
 
 /// Detector compare (RS2 `DetectorMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -177,6 +192,71 @@ pub fn has_filter_gui(path: &str) -> bool {
     )
 }
 
+/// True when `path` has upgrade slots (speed/stack).
+#[must_use]
+pub fn has_upgrade_gui(path: &str) -> bool {
+    matches!(
+        path,
+        "importer"
+            | "exporter"
+            | "interface"
+            | "constructor"
+            | "destructor"
+            | "external_storage"
+            | "autocrafter"
+    )
+}
+
+/// Compact upgrade list (drop empty slots).
+#[must_use]
+pub fn compact_upgrades(slots: &[Option<String>]) -> Vec<String> {
+    slots.iter().filter_map(Clone::clone).collect()
+}
+
+/// Count of speed upgrades (capped at 4).
+#[must_use]
+pub fn speed_count(upgrades: &[String]) -> u32 {
+    upgrades
+        .iter()
+        .filter(|u| *u == SPEED_UPGRADE)
+        .count()
+        .min(4) as u32
+}
+
+/// True when a stack upgrade is installed.
+#[must_use]
+pub fn has_stack(upgrades: &[String]) -> bool {
+    upgrades.iter().any(|u| u == STACK_UPGRADE)
+}
+
+/// Items moved per IO operation: 64 with stack, else 1.
+#[must_use]
+pub fn transfer_qty(upgrades: &[String]) -> i64 {
+    if has_stack(upgrades) { 64 } else { 1 }
+}
+
+/// IO / place / break attempts per tick: 1 + speed (max 5).
+#[must_use]
+pub fn work_ops(upgrades: &[String]) -> u32 {
+    1 + speed_count(upgrades)
+}
+
+/// Extra PF from installed speed/stack upgrades.
+#[must_use]
+pub fn upgrade_energy(upgrades: &[String], speed_cost: i64, stack_cost: i64) -> i64 {
+    i64::from(speed_count(upgrades)) * speed_cost + i64::from(has_stack(upgrades)) * stack_cost
+}
+
+/// Whether `new_id` can go in an upgrade slot given `existing`.
+#[must_use]
+pub fn can_accept_upgrade(existing: &[String], new_id: &str) -> bool {
+    match new_id {
+        SPEED_UPGRADE => speed_count(existing) < 4,
+        STACK_UPGRADE => !has_stack(existing),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,5 +328,32 @@ mod tests {
         assert_eq!(CompareMode::GreaterEqual.next(), CompareMode::Greater);
         assert_eq!(CompareMode::LessEqual.next(), CompareMode::GreaterEqual);
         assert_eq!(CompareMode::Equal.as_str(), "=");
+    }
+
+    #[test]
+    fn speed_stack_upgrade_rules() {
+        assert_eq!(transfer_qty(&[]), 1);
+        assert_eq!(work_ops(&[]), 1);
+        assert_eq!(transfer_qty(&[STACK_UPGRADE.into()]), 64);
+        assert_eq!(
+            work_ops(&[
+                SPEED_UPGRADE.into(),
+                SPEED_UPGRADE.into(),
+                SPEED_UPGRADE.into()
+            ]),
+            4
+        );
+        assert!(can_accept_upgrade(&[], SPEED_UPGRADE));
+        assert!(can_accept_upgrade(&[], STACK_UPGRADE));
+        let four: Vec<String> = (0..4).map(|_| SPEED_UPGRADE.into()).collect();
+        assert!(!can_accept_upgrade(&four, SPEED_UPGRADE));
+        assert!(!can_accept_upgrade(&[STACK_UPGRADE.into()], STACK_UPGRADE));
+        assert_eq!(upgrade_energy(&[SPEED_UPGRADE.into()], 4, 16), 4);
+        assert_eq!(
+            upgrade_energy(&[SPEED_UPGRADE.into(), STACK_UPGRADE.into()], 4, 16),
+            20
+        );
+        assert!(has_upgrade_gui("importer"));
+        assert!(!has_upgrade_gui("detector"));
     }
 }

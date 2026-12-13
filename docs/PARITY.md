@@ -43,7 +43,7 @@ Do not file Pumpkin-MC/Pumpkin issues from this work.
 | composite + priorities | `jos-storage::composite` | done | |
 | tracked storage | `jos-storage::tracked` | done | |
 | root storage | `jos-storage::root` | done | |
-| `ExternalStorage` | `jos-storage::external` + plugin tick | partial | Logic crate exists. Plugin treats the facing inventory as facing-only import+export, not a live composite source (sync `Storage` vs async host inventory). |
+| `ExternalStorage` | `jos-storage::external` + plugin tick | partial | Facing chest is a network source. Insert is capped by simulated chest free slots (remainder walks other composite sources). Tick merges cache Δ and chest Δ vs last (extracts clamped to what exists), then writes the fitted chest. Filter applies. |
 | fluids | generic `Resource` only | missing | No fluid host API in jos. |
 
 ## Network graph
@@ -55,22 +55,22 @@ Do not file Pumpkin-MC/Pumpkin issues from this work.
 | creative controller | `jos:creative_controller` | done | Infinite fill each tick. |
 | disk drive 8 slots | plugin + `DiskDriveNetworkNode` | done | Occupied variant keeps `facing`. |
 | cable | `jos:cable` + connect rules | done | |
-| importer | plugin tick | partial | Facing inventory only; 9-slot allow/block GUI; no speed/stack upgrades. |
+| importer | plugin tick | partial | Facing inventory only; 9-slot allow/block GUI; speed (1–4 extra ops/tick) and stack (64 vs 1) upgrades. |
 | exporter | plugin tick | partial | Same. |
 | grid watcher snapshot+delta | `jos-network::grid` | done | |
 | grid GUI | chest GUI + optional companion storage UI | partial | 54-slot vanilla cap; companion `CAP_STORAGE` for full list. |
-| crafting grid | plugin + `RecipeManager` | partial | Vanilla recipes; no pattern grid / autocraft. |
+| crafting grid | plugin + `RecipeManager` | partial | Vanilla recipes. Pattern grid encodes simple 3×3 recipes. |
 | query parser | `jos-query` + `/jos search` | partial | Lexer/parser/eval. Command search on the player's network. Chest GUI search box **blocked-by-platform** (no text field on Generic9x6). |
 
-## Machines (this PR)
+## Machines
 
 | RS2 | jos | Status | Notes |
 | --- | --- | --- | --- |
 | interface | `jos:interface` | partial | 6-way import+export + filter GUI. No fluid, no crafting pattern, no redstone pulse. |
-| external storage | `jos:external_storage` | partial | Facing-only import+export + filter. Chest is not a live network storage source. |
+| external storage | `jos:external_storage` | partial | Live write-through to the facing chest (tick-scoped; `Storage` is sync, host inventory is async). Insert cap = chest free slots; same-tick player/hopper vs grid edits merge by delta. Filter applies. |
 | detector | `jos:detector` | partial | Filter + amount + compare (`>=` `>` `=` `<` `<=`). Result stored; **no redstone output** — **blocked-by-platform** (R1). Shape already slab+pole. |
-| constructor | `jos:constructor` | partial | Places one matching network item as a default-state block on the facing air cell per tick. No replacements, no upgrades, no entity place. |
-| destructor | `jos:destructor` | partial | Breaks the facing block into the network (no vanilla drops) if insert succeeds. Skips air, jos machines, liquids. No silk/fortune upgrades. |
+| constructor | `jos:constructor` | partial | Places one matching network item as a default-state block on the facing air cell. Speed upgrades retry the same cell (only one air). No replacements, no entity place. |
+| destructor | `jos:destructor` | partial | Breaks the facing block into the network (no vanilla drops) if insert succeeds. Speed retries. Skips air, jos machines, liquids. No silk/fortune. |
 | storage monitor | `jos:storage_monitor` | partial | Right-click with item sets resource; empty hand extracts a stack (sneak = 1); sneak+item inserts. Action bar count. No 3D item display — **blocked-by-platform** unless using display entities (not wired). |
 | disk interface | `jos:disk_interface` | partial | 3 disk slots as extra network storage (like a small drive). No RS2 disk-to-disk transfer program. |
 
@@ -81,14 +81,14 @@ Do not file Pumpkin-MC/Pumpkin issues from this work.
 | processors, parts, disks, silicon, casing | `content::ITEMS` + recipes | done | Survival batch. |
 | wrench | `jos:wrench` | partial | Item + recipe. No rotate-on-use. |
 | construction / destruction core | items + recipes | done | Constructor/destructor still work without them in the GUI. |
-| upgrades (speed, stack, fortune, silk, regulator, range, autocraft) | config keys only | missing | Per-tick costs reserved. No slot on machines. |
+| upgrades (speed, stack, fortune, silk, regulator, range, autocraft) | speed/stack items + GUI | partial | `jos:upgrade` / `speed_upgrade` / `stack_upgrade` in ITEMS_V2 (append). item_model + `jos:id` custom data. 4 slots on IO machines. Fortune/silk/regulator/range/autocraft still config-only. |
 | security card | config keys only | missing | |
 
 ## Autocrafting / wireless / security / extra
 
 | RS2 | jos | Status | Notes |
 | --- | --- | --- | --- |
-| pattern grid / autocrafter / autocrafting monitor | — | missing | Core storage/grid first. |
+| pattern grid / autocrafter / autocrafting monitor | `jos:pattern_grid` + `jos:autocrafter` | partial | Pattern grid encodes a 3×3 vanilla recipe onto `jos:pattern`. Autocrafter crafts from the network once per pattern per tick. No autocrafting monitor, no processing patterns, no fluid. Blocks appended after `controller_lit`. |
 | wireless transmitter / wireless grid / portable grid | config keys only | missing | |
 | relay | — | missing | |
 | security manager | — | missing | |
@@ -110,12 +110,10 @@ Do not file Pumpkin-MC/Pumpkin issues from this work.
 
 ## Highest-value remaining (after this PR)
 
-1. Live external storage write-through (needs an async-aware `Storage` or a tick-scoped snapshot that other nodes can insert into).
-2. Detector redstone — **blocked-by-platform** until custom blocks can emit power.
-3. Grid search box on the chest GUI — **blocked-by-platform** on vanilla Generic9x6 (`/jos search` works).
-4. Speed/stack upgrades on importer/exporter.
-5. Autocrafting (pattern + autocrafter) after storage/grid is solid.
-6. Fluids when a host fluid API exists.
+1. Detector redstone — **blocked-by-platform** until custom blocks can emit power.
+2. Grid search box on the chest GUI — **blocked-by-platform** on vanilla Generic9x6 (`/jos search` works).
+3. Fortune/silk/regulator/range upgrades; autocrafting monitor; processing patterns.
+4. Fluids when a host fluid API exists.
 
 ## What this repo will not do
 
