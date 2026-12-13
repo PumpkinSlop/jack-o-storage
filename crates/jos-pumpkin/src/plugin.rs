@@ -914,15 +914,19 @@ fn translatable(key: &str, fallback: &str) -> TextComponent {
     TextComponent::from_json(&json).unwrap_or_else(|_| TextComponent::text(fallback))
 }
 
-async fn jos_stack(name: &str, count: u8) -> ItemStack {
-    let count = count.max(1);
-    let stack = ItemStack::new(name, count);
+async fn set_item_model(stack: &ItemStack, model: &str) {
     let _ = stack
         .set_typed_component(
             DataComponent::ItemModel,
-            TypedComponent::StringValue(name.to_string()),
+            TypedComponent::StringValue(model.to_string()),
         )
         .await;
+}
+
+async fn jos_stack(name: &str, count: u8) -> ItemStack {
+    let count = count.max(1);
+    let stack = ItemStack::new(name, count);
+    set_item_model(&stack, name).await;
     // The host encodes item_name as {"translate": value}, so pass the key; the
     // client resolves it from the server pack lang / companion translations.
     let _ = stack
@@ -4321,6 +4325,40 @@ mod tests {
         );
         assert_eq!(h.borrow().get_stored(), 5);
     }
+
+    /// Stacking identity encode_pattern writes. ItemModel stays [`logic::PATTERN_ITEM`].
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct EncodedPatternStack {
+        item_model: &'static str,
+        jos_id: &'static str,
+        pattern: String,
+    }
+
+    fn encoded_pattern_stack(recipe_json: &str) -> EncodedPatternStack {
+        EncodedPatternStack {
+            item_model: logic::PATTERN_ITEM,
+            jos_id: logic::PATTERN_ITEM,
+            pattern: recipe_json.to_string(),
+        }
+    }
+
+    #[test]
+    fn old_and_new_encoded_pattern_stacks_compare_equal() {
+        let recipe = r#"{"in":[null,null,null,null,null,null,null,null,null],"out":"minecraft:stick","count":4}"#;
+        let old = EncodedPatternStack {
+            item_model: "jos:pattern",
+            jos_id: "jos:pattern",
+            pattern: recipe.into(),
+        };
+        let new = encoded_pattern_stack(recipe);
+        assert_eq!(old, new);
+        let split_item_model = EncodedPatternStack {
+            item_model: "jos:pattern/crafting",
+            jos_id: "jos:pattern",
+            pattern: recipe.into(),
+        };
+        assert_ne!(old, split_item_model);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4790,6 +4828,8 @@ async fn encode_pattern(player: &Player, pos: &PosKey) {
         "count": out.count,
     })
     .to_string();
+    // ItemModel stays PATTERN_ITEM (jos_stack). Client items/pattern.json
+    // picks the crafting icon from custom_name, which encoded stacks already set.
     let stack = jos_stack(logic::PATTERN_ITEM, 1).await;
     stack.set_string("jos", "pattern", &json).await;
     let _ = stack

@@ -25,7 +25,7 @@ pub const SPEED_UPGRADE: &str = "jos:speed_upgrade";
 pub const STACK_UPGRADE: &str = "jos:stack_upgrade";
 /// Blank upgrade item id.
 pub const BLANK_UPGRADE: &str = "jos:upgrade";
-/// Encoded pattern item id.
+/// Encoded pattern item id. ItemModel stays this id so old and new encoded stacks merge.
 pub const PATTERN_ITEM: &str = "jos:pattern";
 
 /// RS2 redstone control (importer / exporter / interface / constructor / destructor).
@@ -452,5 +452,10 @@ mod tests {
         assert!(has_redstone_control("interface"));
         assert!(!has_redstone_control("detector"));
         assert!(!has_redstone_control("external_storage"));
+    }
+
+    #[test]
+    fn encoded_pattern_item_model_stays_pattern() {
+        assert_eq!(PATTERN_ITEM, "jos:pattern");
     }
 }
