@@ -24,3 +24,6 @@ serde.workspace = true
 serde_json.workspace = true
 tracing = "0.1"
 pumpkin-plugin-api = { git = "https://github.com/PumpkinSlop/Pumpkin", rev = "d621e90ee0f89f7afe9019fa3810d94e476464fa" }
+# Fork host ABI (custom blocks/items). Do not enable the deprecated `energy` feature:
+# shared PF lives in `modkit-energy.wasm` via `pumpkin_modkit::energy` IPC.
+pumpkin-modkit = { git = "https://github.com/PumpkinSlop/modkit", rev = "98d3c19eee2944acf7cd951ba20c3243f71d20f5", default-features = false, features = ["fork"] }

@@ -1,8 +1,9 @@
 //! Jack O'Storage PumpkinMC plugin.
 //!
-//! Registers v0.1 machines, items, block entities, energy, and a server-built
-//! resource pack against PumpkinSlop/Pumpkin plugin API v0.2 (`PLUGIN_API_VERSION`
-//! 12). Companion protocol: config-phase `Registry` + play `Hello` →
+//! Registers v0.1 machines, items, block entities, and a server-built resource
+//! pack against PumpkinSlop/Pumpkin plugin API v0.2 (`PLUGIN_API_VERSION` 12).
+//! Shared PF energy lives in `modkit-energy.wasm` (`pumpkin_modkit::energy`).
+//! Companion protocol: config-phase `Registry` + play `Hello` →
 //! `set-sees-plugin-block-ids`.
 
 #![deny(missing_docs)]
@@ -12,6 +13,7 @@ pub mod content;
 pub mod global;
 pub mod nbt;
 pub mod pack;
+mod pf;
 pub mod png;
 pub mod protocol;
 pub mod recipes;
