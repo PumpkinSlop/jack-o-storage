@@ -154,13 +154,26 @@ mod tests {
             String::from_utf8_lossy(&pattern.data).contains("jos:item/pattern/empty"),
             "empty pattern texture"
         );
+        let pattern_item = a
+            .iter()
+            .find(|x| x.path == "assets/jos/items/pattern.json")
+            .unwrap();
+        let pattern_item = String::from_utf8_lossy(&pattern_item.data);
         assert!(
-            a.iter()
-                .any(|x| x.path == "assets/jos/items/pattern/crafting.json")
+            pattern_item.contains("minecraft:has_component"),
+            "encoded icon from existing component, not ItemModel: {pattern_item}"
+        );
+        assert!(
+            pattern_item.contains("minecraft:custom_name"),
+            "encoded stacks already carry custom_name: {pattern_item}"
+        );
+        assert!(
+            pattern_item.contains("jos:item/jos/pattern_crafting"),
+            "{pattern_item}"
         );
         assert!(
             a.iter()
-                .any(|x| x.path == "assets/jos/items/pattern/processing.json")
+                .any(|x| x.path == "assets/jos/models/item/jos/pattern_crafting.json")
         );
         let raw = a
             .iter()
