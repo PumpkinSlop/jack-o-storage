@@ -11,6 +11,7 @@
 pub mod content;
 #[macro_use]
 pub mod global;
+pub mod logic;
 pub mod nbt;
 pub mod pack;
 mod pf;

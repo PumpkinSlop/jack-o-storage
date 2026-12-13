@@ -4,7 +4,8 @@
 //! (https://github.com/refinedmods/refinedstorage2).
 //! Copyright (c) 2020-2026 Refined Mods, MIT.
 //!
-//! Autocrafting, wireless, security, relays, detectors, interfaces, and fluids are deferred.
+//! Autocrafting, wireless, security, relays, and fluids are deferred. Detector /
+//! interface / constructor plugin wiring lives in `jos-pumpkin`.
 
 mod energy;
 mod graph;

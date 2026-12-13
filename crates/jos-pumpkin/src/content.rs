@@ -442,6 +442,20 @@ pub fn translation_entries_en_us() -> Vec<(String, String)> {
     out.push((gui_translation_key("grid"), "Grid".into()));
     out.push((gui_translation_key("crafting_grid"), "Crafting Grid".into()));
     out.push((gui_translation_key("disk_drive"), "Disk Drive".into()));
+    out.push((gui_translation_key("importer"), "Importer".into()));
+    out.push((gui_translation_key("exporter"), "Exporter".into()));
+    out.push((gui_translation_key("interface"), "Interface".into()));
+    out.push((
+        gui_translation_key("external_storage"),
+        "External Storage".into(),
+    ));
+    out.push((gui_translation_key("detector"), "Detector".into()));
+    out.push((gui_translation_key("constructor"), "Constructor".into()));
+    out.push((gui_translation_key("destructor"), "Destructor".into()));
+    out.push((
+        gui_translation_key("disk_interface"),
+        "Disk Interface".into(),
+    ));
     out
 }
 
@@ -553,6 +567,13 @@ pub fn kit_names() -> Vec<&'static str> {
         "jos:crafting_grid",
         "jos:importer",
         "jos:exporter",
+        "jos:interface",
+        "jos:external_storage",
+        "jos:detector",
+        "jos:constructor",
+        "jos:destructor",
+        "jos:storage_monitor",
+        "jos:disk_interface",
         "jos:1k_storage_disk",
         "jos:4k_storage_disk",
         "jos:silicon",
