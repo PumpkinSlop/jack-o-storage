@@ -11,6 +11,7 @@ use jos_network::{
     ConnectionProvider, Connections, ContainerHandle, NetworkBuilder, NetworkBuilderImpl,
     NetworkHandle, NetworkNode, SimpleContainer, StorageNetworkComponentImpl,
 };
+use jos_resource::FilterMode;
 use jos_storage::{
     CompositeStorage, CompositeStorageImpl, EmptyActor, ItemStorageDisk, ItemStorageVariant,
     Storage, StorageHandle,
@@ -30,7 +31,7 @@ use pumpkin_plugin_api::host::block_content::{
 };
 use pumpkin_plugin_api::host::block_placement::{self, PlacementRule, PlacementSource};
 use pumpkin_plugin_api::host::command::{
-    Command, CommandError, CommandNode, CommandSender, ConsumedArgs,
+    Arg, ArgumentType, Command, CommandError, CommandNode, CommandSender, ConsumedArgs, StringType,
 };
 use pumpkin_plugin_api::host::event::EventPriority;
 use pumpkin_plugin_api::host::item_content::{self, ItemDefinition};
@@ -229,8 +230,10 @@ struct Machine {
     /// Crafting Grid matrix (9 slots, item id + count); empty for other blocks.
     matrix: Vec<Option<(String, u8)>>,
     usage: PumpkinFlux,
-    /// Ghost allow-list (empty = all).
+    /// Ghost filter slots.
     filters: Vec<Option<String>>,
+    /// RS2 allow vs block. Empty block-list = all.
+    filter_mode: FilterMode,
     /// Detector compare amount.
     amount: i64,
     /// Detector compare mode.
@@ -408,7 +411,13 @@ impl Plugin for JosPlugin {
             .then(CommandNode::literal("kit").execute(KitCmd))
             .then(CommandNode::literal("give").execute(KitCmd))
             .then(CommandNode::literal("pf").execute(PfCmd))
-            .then(CommandNode::literal("energy").execute(PfCmd));
+            .then(CommandNode::literal("energy").execute(PfCmd))
+            .then(
+                CommandNode::literal("search").then(
+                    CommandNode::argument("query", &ArgumentType::String(StringType::Greedy))
+                        .execute(SearchCmd),
+                ),
+            );
         // The host gates commands on `<plugin>:<perm>`; it must be registered or nobody has it.
         if let Err(e) = context.register_permission(&pumpkin_plugin_api::permission::Permission {
             node: "jos:jos.command".to_owned(),
@@ -1539,6 +1548,67 @@ impl CommandHandler for PfCmd {
     }
 }
 
+struct SearchCmd;
+impl CommandHandler for SearchCmd {
+    async fn handle(
+        &self,
+        sender: CommandSender,
+        _server: Server,
+        args: ConsumedArgs,
+    ) -> core::result::Result<i32, CommandError> {
+        let Some(player) = sender.as_player() else {
+            return Err(CommandError::CommandFailed(TextComponent::text(
+                "players only",
+            )));
+        };
+        let query = match args.get_value("query") {
+            Arg::Simple(s) | Arg::Msg(s) => s,
+            _ => String::new(),
+        };
+        let world_key = player.get_world().get_id();
+        let pivot = STATE.with(|s| {
+            s.borrow()
+                .machines
+                .iter()
+                .find(|(k, m)| {
+                    k.world == world_key && m.container.borrow().node.network().is_some()
+                })
+                .map(|(k, _)| k.clone())
+        });
+        let Some(pivot) = pivot else {
+            sender.send_message(TextComponent::text(
+                "No online network in this world. Place a Controller.",
+            ));
+            return Ok(0);
+        };
+        let items = network_items(&pivot);
+        let mut hits = Vec::new();
+        for (name, amount) in items {
+            let hay = format!("{} {}", name, content::label_name(&name));
+            match jos_query::matches_item(&query, &hay, amount) {
+                Ok(true) => hits.push(format!("{} x{amount}", content::label_name(&name))),
+                Ok(false) => {}
+                Err(e) => {
+                    sender.send_message(TextComponent::text(&format!("Query error: {e}")));
+                    return Ok(0);
+                }
+            }
+        }
+        if hits.is_empty() {
+            sender.send_message(TextComponent::text(&format!("No matches for `{query}`")));
+        } else {
+            sender.send_message(TextComponent::text(&format!(
+                "{} match(es) for `{query}`:",
+                hits.len()
+            )));
+            for line in hits.into_iter().take(20) {
+                sender.send_message(TextComponent::text(&line));
+            }
+        }
+        Ok(1)
+    }
+}
+
 async fn held_block(player: &Player) -> Option<&'static BlockDef> {
     let inv = player.get_inventory();
     let item = inv.get_main_hand()?;
@@ -1609,6 +1679,7 @@ async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
         },
         usage,
         filters: vec![None; logic::FILTER_SLOTS],
+        filter_mode: FilterMode::Block,
         amount: 1,
         compare: CompareMode::GreaterEqual,
         monitor: None,
@@ -1986,6 +2057,7 @@ fn persist_nbt(world: &World, pos: BlockPos, be_type: &str, machine: &Machine) {
         "disks": disks,
         "matrix": matrix,
         "filters": filters,
+        "filter_mode": logic::filter_mode_token(machine.filter_mode),
         "amount": machine.amount,
         "compare": machine.compare.as_str(),
         "monitor": machine.monitor,
@@ -2199,6 +2271,9 @@ fn restore_disks(world: &World, pos: BlockPos, json: &str) {
                 machine.filters[i] = f.as_str().map(str::to_string);
             }
         }
+        if let Some(mode) = v.get("filter_mode").and_then(serde_json::Value::as_str) {
+            machine.filter_mode = logic::parse_filter_mode(mode);
+        }
         if let Some(a) = v.get("amount").and_then(serde_json::Value::as_i64) {
             machine.amount = a.max(0);
         }
@@ -2300,6 +2375,18 @@ fn machine_filters(key: &PosKey) -> Vec<String> {
     })
 }
 
+fn machine_allows(key: &PosKey, resource: &str) -> bool {
+    STATE.with(|s| {
+        s.borrow()
+            .machines
+            .get(key)
+            .map(|m| {
+                logic::filter_allows(&logic::compact_filters(&m.filters), m.filter_mode, resource)
+            })
+            .unwrap_or(true)
+    })
+}
+
 fn facing_neighbor(world: &World, key: &PosKey) -> Option<PosKey> {
     let state = world.get_block_state(key.pos());
     let facing = logic::facing_from_props(&state.properties)?;
@@ -2336,10 +2423,9 @@ async fn tick_constructor(world: &World, key: &PosKey) {
     if !state.is_air {
         return;
     }
-    let filters = machine_filters(key);
     let Some((name, _)) = network_items(key)
         .into_iter()
-        .find(|(n, a)| *a > 0 && logic::filter_allows(&filters, n))
+        .find(|(n, a)| *a > 0 && machine_allows(key, n))
     else {
         return;
     };
@@ -2373,8 +2459,7 @@ async fn tick_destructor(world: &World, key: &PosKey) {
         return;
     }
     let name = namespaced(&state.block_name);
-    let filters = machine_filters(key);
-    if !logic::filter_allows(&filters, &name) {
+    if !machine_allows(key, &name) {
         return;
     }
     if take_from_network_insert(key, &name, 1) != 1 {
@@ -2476,7 +2561,6 @@ async fn handle_monitor(player: &Player, key: &PosKey) {
 }
 
 async fn io_import(world: &World, key: &PosKey) {
-    let filters = machine_filters(key);
     for n in io_neighbors(world, key) {
         let be = world.get_block_entity(n.pos());
         let Some(inv) = be.and_then(container_inv) else {
@@ -2502,7 +2586,7 @@ async fn io_import(world: &World, key: &PosKey) {
                 continue;
             }
             let name = item.get_registry_key().await;
-            if !logic::filter_allows(&filters, &name) {
+            if !machine_allows(key, &name) {
                 continue;
             }
             let count = i64::from(item.get_count().await);
@@ -2524,10 +2608,9 @@ async fn io_import(world: &World, key: &PosKey) {
 }
 
 async fn io_export(world: &World, key: &PosKey) {
-    let filters = machine_filters(key);
     let Some((name, amount)) = network_items(key)
         .into_iter()
-        .find(|(n, a)| *a > 0 && logic::filter_allows(&filters, n))
+        .find(|(n, a)| *a > 0 && machine_allows(key, n))
     else {
         return;
     };
@@ -2853,12 +2936,12 @@ async fn fill_gui(inv: &Inventory, pos: &PosKey, kind: SessionKind) {
 }
 
 async fn paint_filters(inv: &Inventory, pos: &PosKey) {
-    let filters: Vec<Option<String>> = STATE.with(|s| {
+    let (filters, mode) = STATE.with(|s| {
         s.borrow()
             .machines
             .get(pos)
-            .map(|m| m.filters.clone())
-            .unwrap_or_default()
+            .map(|m| (m.filters.clone(), m.filter_mode))
+            .unwrap_or((Vec::new(), FilterMode::Block))
     });
     for (i, f) in filters.into_iter().take(logic::FILTER_SLOTS).enumerate() {
         if let Some(name) = f {
@@ -2871,6 +2954,22 @@ async fn paint_filters(inv: &Inventory, pos: &PosKey) {
             inv.set_item(i as u32, Some(stack)).await;
         }
     }
+    let mode_stack = named_stack("minecraft:paper", 1).await;
+    let label = match mode {
+        FilterMode::Allow => "Mode ALLOW (only listed)",
+        FilterMode::Block => "Mode BLOCK (all except listed)",
+    };
+    let _ = mode_stack
+        .set_typed_component(
+            DataComponent::CustomName,
+            TypedComponent::TextValue(TextComponent::text(label)),
+        )
+        .await;
+    mode_stack
+        .set_lore(vec![TextComponent::text("Click to toggle allow/block")])
+        .await;
+    inv.set_item(logic::FILTER_MODE_SLOT as u32, Some(mode_stack))
+        .await;
 }
 
 async fn paint_detector(inv: &Inventory, pos: &PosKey) {
@@ -3078,6 +3177,14 @@ fn top_size(kind: SessionKind) -> u32 {
 
 async fn handle_filter_click(pos: &PosKey, slot: i16, click: ClickType, cursor: Option<ItemStack>) {
     let i = slot as usize;
+    if i == logic::FILTER_MODE_SLOT {
+        STATE.with(|s| {
+            if let Some(m) = s.borrow_mut().machines.get_mut(pos) {
+                m.filter_mode = logic::next_filter_mode(m.filter_mode);
+            }
+        });
+        return;
+    }
     if i >= logic::FILTER_SLOTS {
         return;
     }

@@ -4,9 +4,11 @@
 //! (https://github.com/refinedmods/refinedstorage2).
 //! Copyright (c) 2020-2026 Refined Mods, MIT.
 
+mod eval;
 mod lexer;
 mod parser;
 
+pub use eval::{matches_item, parse_query};
 pub use lexer::{
     Lexer, LexerException, LexerPosition, LexerTokenMapping, LexerTokenMappings, Source,
     SyntaxHighlightedCharacter, SyntaxHighlighter, SyntaxHighlighterColors, Token, TokenPosition,

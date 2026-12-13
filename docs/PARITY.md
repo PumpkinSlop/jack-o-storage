@@ -35,7 +35,7 @@ Do not file Pumpkin-MC/Pumpkin issues from this work.
 | RS2 | jos | Status | Notes |
 | --- | --- | --- | --- |
 | generic `Resource` | `jos-resource` (`String` item ids in plugin) | done | Fluids later without API change. |
-| `Filter` / `FilterMode` | `jos-resource::filter` + GUI allow-list | partial | GUI: empty = all; non-empty = allow-list. No fuzzy/NBT normalizer in the GUI. |
+| `Filter` / `FilterMode` | `jos-resource::filter` + GUI | partial | Paper slot cycles allow/block. Empty block-list = all; empty allow-list = none. No fuzzy/NBT normalizer. |
 | resource list / repository | `jos-resource::{list,repository}` | done | |
 | storage insert/extract | `jos-storage` | done | |
 | limited disks 1k–64k | `ItemStorageDisk` | done | Capacities from config. |
@@ -55,12 +55,12 @@ Do not file Pumpkin-MC/Pumpkin issues from this work.
 | creative controller | `jos:creative_controller` | done | Infinite fill each tick. |
 | disk drive 8 slots | plugin + `DiskDriveNetworkNode` | done | Occupied variant keeps `facing`. |
 | cable | `jos:cable` + connect rules | done | |
-| importer | plugin tick | partial | Facing inventory only; 9-slot allow-list; no speed/stack upgrades. |
+| importer | plugin tick | partial | Facing inventory only; 9-slot allow/block GUI; no speed/stack upgrades. |
 | exporter | plugin tick | partial | Same. |
 | grid watcher snapshot+delta | `jos-network::grid` | done | |
 | grid GUI | chest GUI + optional companion storage UI | partial | 54-slot vanilla cap; companion `CAP_STORAGE` for full list. |
 | crafting grid | plugin + `RecipeManager` | partial | Vanilla recipes; no pattern grid / autocraft. |
-| query parser | `jos-query` | done | Not wired into the chest GUI search box (no client text field on Generic9x6). **blocked-by-platform** for vanilla GUI search. |
+| query parser | `jos-query` + `/jos search` | partial | Lexer/parser/eval. Command search on the player's network. Chest GUI search box **blocked-by-platform** (no text field on Generic9x6). |
 
 ## Machines (this PR)
 
@@ -79,8 +79,8 @@ Do not file Pumpkin-MC/Pumpkin issues from this work.
 | RS2 | jos | Status | Notes |
 | --- | --- | --- | --- |
 | processors, parts, disks, silicon, casing | `content::ITEMS` + recipes | done | Survival batch. |
-| wrench | item id | missing | Name exists in display map; not in `ITEMS` / kit. |
-| construction / destruction core | display names | missing | Constructor/destructor work without them. |
+| wrench | `jos:wrench` | partial | Item + recipe. No rotate-on-use. |
+| construction / destruction core | items + recipes | done | Constructor/destructor still work without them in the GUI. |
 | upgrades (speed, stack, fortune, silk, regulator, range, autocraft) | config keys only | missing | Per-tick costs reserved. No slot on machines. |
 | security card | config keys only | missing | |
 
@@ -112,7 +112,7 @@ Do not file Pumpkin-MC/Pumpkin issues from this work.
 
 1. Live external storage write-through (needs an async-aware `Storage` or a tick-scoped snapshot that other nodes can insert into).
 2. Detector redstone — **blocked-by-platform** until custom blocks can emit power.
-3. Grid search box using `jos-query` — **blocked-by-platform** on vanilla Generic9x6.
+3. Grid search box on the chest GUI — **blocked-by-platform** on vanilla Generic9x6 (`/jos search` works).
 4. Speed/stack upgrades on importer/exporter.
 5. Autocrafting (pattern + autocrafter) after storage/grid is solid.
 6. Fluids when a host fluid API exists.

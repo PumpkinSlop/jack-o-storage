@@ -156,6 +156,7 @@ version = "0.1.0"
 dependencies = [
  "jos-core",
  "jos-network",
+ "jos-query",
  "jos-resource",
  "jos-storage",
  "pumpkin-plugin-api",

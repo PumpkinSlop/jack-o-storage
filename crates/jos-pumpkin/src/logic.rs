@@ -2,8 +2,12 @@
 //!
 //! Host-free so unit tests can lock RS2-ish rules without a World.
 
+use jos_resource::FilterMode;
+
 /// Filter ghost slots in importer / exporter / interface / constructor / destructor GUIs.
 pub const FILTER_SLOTS: usize = 9;
+/// Chest slot for allow/block paper (Generic9x3).
+pub const FILTER_MODE_SLOT: usize = 9;
 /// Disk Interface disk slots (RS2: 3).
 pub const DISK_INTERFACE_SLOTS: usize = 3;
 
@@ -106,10 +110,41 @@ pub fn facing_from_props(props: &[(String, String)]) -> Option<&str> {
         .map(|(_, v)| v.as_str())
 }
 
-/// Empty filter list = allow all (GUI default). Non-empty = allow-list.
+/// RS2 `Filter.isAllowed`: empty block-list = all; empty allow-list = none.
 #[must_use]
-pub fn filter_allows(filters: &[String], resource: &str) -> bool {
-    filters.is_empty() || filters.iter().any(|f| f == resource)
+pub fn filter_allows(filters: &[String], mode: FilterMode, resource: &str) -> bool {
+    let listed = filters.iter().any(|f| f == resource);
+    match mode {
+        FilterMode::Block => !listed,
+        FilterMode::Allow => listed,
+    }
+}
+
+/// Cycle allow ↔ block (filter GUI paper).
+#[must_use]
+pub const fn next_filter_mode(mode: FilterMode) -> FilterMode {
+    match mode {
+        FilterMode::Block => FilterMode::Allow,
+        FilterMode::Allow => FilterMode::Block,
+    }
+}
+
+/// NBT token for [`FilterMode`].
+#[must_use]
+pub const fn filter_mode_token(mode: FilterMode) -> &'static str {
+    match mode {
+        FilterMode::Allow => "allow",
+        FilterMode::Block => "block",
+    }
+}
+
+/// Parse [`filter_mode_token`]; unknown → block (empty = all).
+#[must_use]
+pub fn parse_filter_mode(s: &str) -> FilterMode {
+    match s {
+        "allow" => FilterMode::Allow,
+        _ => FilterMode::Block,
+    }
 }
 
 /// Compact filter list (drop empty ghost slots) for [`filter_allows`].
@@ -168,13 +203,30 @@ mod tests {
     }
 
     #[test]
-    fn empty_filters_allow_all_nonempty_is_allowlist() {
-        assert!(filter_allows(&[], "minecraft:dirt"));
-        assert!(filter_allows(&["minecraft:dirt".into()], "minecraft:dirt"));
+    fn empty_blocklist_allows_all_allowlist_is_exclusive() {
+        assert!(filter_allows(&[], FilterMode::Block, "minecraft:dirt"));
+        assert!(!filter_allows(&[], FilterMode::Allow, "minecraft:dirt"));
+        assert!(filter_allows(
+            &["minecraft:dirt".into()],
+            FilterMode::Allow,
+            "minecraft:dirt"
+        ));
         assert!(!filter_allows(
             &["minecraft:dirt".into()],
+            FilterMode::Allow,
             "minecraft:stone"
         ));
+        assert!(!filter_allows(
+            &["minecraft:dirt".into()],
+            FilterMode::Block,
+            "minecraft:dirt"
+        ));
+        assert!(filter_allows(
+            &["minecraft:dirt".into()],
+            FilterMode::Block,
+            "minecraft:stone"
+        ));
+        assert_eq!(next_filter_mode(FilterMode::Block), FilterMode::Allow);
         assert_eq!(
             compact_filters(&[None, Some("minecraft:dirt".into()), None]),
             vec!["minecraft:dirt"]

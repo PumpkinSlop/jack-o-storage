@@ -76,8 +76,8 @@ Resource identity is generic (`Clone + Eq + Hash`) so fluids can land later with
 - Storage insert/extract, limited disks, composite + priorities, tracked resources, root storage, transfer helper
 - Network graph initialize / merge / split / remove
 - Controller (default 32,000 PF buffer), disk drive (8-slot tests), importer, exporter, grid watcher snapshot+delta
-- Query lexer, parser, syntax highlighter
-- Facing importer/exporter, filter GUIs, interface, external storage (facing IO), detector compare, constructor/destructor, storage monitor, 3-slot disk interface (see [docs/PARITY.md](docs/PARITY.md))
+- Query lexer, parser, eval (`/jos search` on the player's network; chest search box is a host gap)
+- Facing importer/exporter, allow/block filter GUIs, interface, external storage (facing IO), detector compare, constructor/destructor, storage monitor, 3-slot disk interface (see [docs/PARITY.md](docs/PARITY.md))
 
 **Deferred**
 
