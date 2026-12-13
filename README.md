@@ -85,7 +85,6 @@ Resource identity is generic (`Clone + Eq + Hash`) so fluids can land later with
 - Security network, relays, fortune/silk upgrades, detector redstone output (host gap)
 - Creative disks, wireless grids, autocrafting monitor
 - RS2 `network-test` JUnit fixtures (`@NetworkTest`, `@AddNetworkNode`)
-- Energy WIT still takes owned `world` handles (guest re-gets the event world) — unused; PF is IPC now
 
 ## Build
 

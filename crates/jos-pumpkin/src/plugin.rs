@@ -255,6 +255,10 @@ struct Machine {
     patterns: Vec<Option<String>>,
     /// RS2 redstone control. Default Ignore.
     redstone: RedstoneMode,
+    /// Last neighbour-derived powered bit. None = not sampled yet. Not saved.
+    redstone_powered: Option<bool>,
+    /// Hash of last written machine NBT JSON. Skip host write when unchanged. Not saved.
+    persist_hash: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -1343,7 +1347,16 @@ impl EventHandler<BlockBreakEvent> for OnBreak {
         if !known && def_at(&ev.target_world, pos).is_some() {
             restore_around(&ev.target_world, pos).await;
         }
-        let machine = STATE.with(|s| s.borrow_mut().machines.remove(&key));
+        let machine = STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            let m = st.machines.remove(&key);
+            if m.is_some() {
+                st.powered.remove(&key);
+                st.saved_energy.remove(&key);
+                st.pending_energy.remove(&key);
+            }
+            m
+        });
         let Some(machine) = machine else {
             return;
         };
@@ -1420,14 +1433,24 @@ impl EventHandler<PluginBlockNeighborUpdateEvent> for OnNeighbor {
             return;
         };
         let key = PosKey::new(&ev.target_world, ev.position);
-        let path = STATE.with(|s| s.borrow().machines.get(&key).map(|m| m.path));
-        let Some(path) = path else {
+        let mode = STATE.with(|s| {
+            s.borrow()
+                .machines
+                .get(&key)
+                .and_then(|m| logic::has_redstone_control(m.path).then_some(m.redstone))
+        });
+        let Some(mode) = mode else {
             return;
         };
-        if !logic::has_redstone_control(path) {
+        if !mode.needs_power_sample() {
             return;
         }
-        let _ = world_is_powered(&ev.target_world, key.pos());
+        let powered = world_is_powered(&ev.target_world, key.pos());
+        STATE.with(|s| {
+            if let Some(m) = s.borrow_mut().machines.get_mut(&key) {
+                m.redstone_powered = Some(powered);
+            }
+        });
     }
 }
 
@@ -1680,19 +1703,6 @@ async fn item_to_block(item: &ItemStack) -> Option<&'static BlockDef> {
     content::block_by_name(&id)
 }
 
-async fn consume_one(player: &Player) {
-    let inv = player.get_inventory();
-    if let Some(item) = inv.get_main_hand() {
-        let n = item.get_count().await;
-        if n <= 1 {
-            inv.set_main_hand(None).await;
-        } else {
-            item.set_count(n - 1).await;
-            inv.set_main_hand(Some(item)).await;
-        }
-    }
-}
-
 async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
     let (block, config) = STATE.with(|s| {
         let st = s.borrow();
@@ -1721,7 +1731,7 @@ async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
     };
     let container = SimpleContainer::new(Rc::new(node));
     container.borrow_mut().key = Some(format!("{}:{}:{}:{}", world.get_id(), pos.x, pos.y, pos.z));
-    let machine = Machine {
+    let mut machine = Machine {
         path: def.path,
         state_id,
         container,
@@ -1752,8 +1762,10 @@ async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
             Vec::new()
         },
         redstone: RedstoneMode::Ignore,
+        redstone_powered: None,
+        persist_hash: None,
     };
-    persist_nbt(world, pos, def.be_type, &machine);
+    persist_machine(world, pos, &mut machine);
     let key = PosKey::new(world, pos);
     STATE.with(|s| {
         let mut st = s.borrow_mut();
@@ -1838,46 +1850,47 @@ fn network_usage(ctrl: &PosKey) -> i64 {
 }
 
 /// Controller tick: pay for the network out of the buffer; empty buffer = offline network.
+/// Returns stored PF after pay (glow used to `get` again). `World` is owned per IPC call.
 async fn controller_tick(
     event: &EventRef<'_, PluginBlockEntityTickEvent>,
     key: &PosKey,
     creative: bool,
-) {
+) -> i64 {
     let cap = STATE.with(|s| s.borrow().config.controller.capacity.get());
-    let storage = match event.get() {
-        Ok(ev) => pf::get(ev.target_world, key.pos()).await,
+    let pos = key.pos();
+    let buf = match event.get() {
+        Ok(ev) => pf::get(ev.target_world, pos).await,
         Err(_) => None,
     };
-    if storage.is_none() {
+    if buf.is_none() {
         // Recreate after a restart if modkit-core has no row yet (NBT restore fills it).
         if let Ok(ev) = event.get() {
-            let _ = pf::create(ev.target_world, key.pos(), cap).await;
+            let _ = pf::create(ev.target_world, pos, cap).await;
         }
     }
     let pending = STATE.with(|s| s.borrow_mut().pending_energy.remove(key));
+    let mut stored = buf.map(|s| s.stored).unwrap_or(0);
     if let Some(e) = pending {
         if let Ok(ev) = event.get() {
-            let _ = pf::give(ev.target_world, key.pos(), e).await;
+            let _ = pf::give(ev.target_world, pos, e).await;
         }
+        stored = stored.saturating_add(e).min(cap);
     }
-    let storage = match event.get() {
-        Ok(ev) => pf::get(ev.target_world, key.pos()).await.or(storage),
-        Err(_) => storage,
-    };
-    save_controller_energy(event, key, storage.map_or(0, |s| s.stored), creative);
+    save_controller_energy(event, key, stored, creative);
     let powered = if creative {
         if let Ok(ev) = event.get() {
-            let _ = pf::give(ev.target_world, key.pos(), cap).await;
+            let _ = pf::give(ev.target_world, pos, cap).await;
         }
+        stored = cap;
         true
     } else {
         let usage = network_usage(key);
-        let stored = storage.map(|s| s.stored).unwrap_or(0);
         if usage > 0 {
             let taken = match event.get() {
-                Ok(ev) => pf::take(ev.target_world, key.pos(), usage).await,
+                Ok(ev) => pf::take(ev.target_world, pos, usage).await,
                 Err(_) => 0,
             };
+            stored = stored.saturating_sub(taken);
             taken >= usage
         } else {
             stored > 0
@@ -1886,6 +1899,7 @@ async fn controller_tick(
     STATE.with(|s| {
         s.borrow_mut().powered.insert(key.clone(), powered);
     });
+    stored
 }
 
 /// Saves the controller's buffer into its block entity every 100 ticks when it changed, so a
@@ -1945,16 +1959,16 @@ fn controller_target(
 
 /// Shows the Controller's energy like RS2: off (dark), nearly_off (low, at most 10%) or on.
 /// Only changes the block when the look changed, so there is no per-tick block churn.
-async fn update_controller_visual(event: &EventRef<'_, PluginBlockEntityTickEvent>, key: &PosKey) {
+async fn update_controller_visual(
+    event: &EventRef<'_, PluginBlockEntityTickEvent>,
+    key: &PosKey,
+    stored: i64,
+) {
     let Ok(ev) = event.get() else {
         return;
     };
     let pos = key.pos();
     let cap = STATE.with(|s| s.borrow().config.controller.capacity.get());
-    let stored = pf::get(ev.target_world, pos).await.map_or(0, |s| s.stored);
-    let Ok(ev) = event.get() else {
-        return;
-    };
     let world = ev.target_world;
     let powered = STATE.with(|s| s.borrow().powered.get(key).copied().unwrap_or(false));
     let look = content::controller_look(powered, stored, cap);
@@ -2014,14 +2028,15 @@ fn is_online(key: &PosKey) -> bool {
         else {
             return false;
         };
-        st.machines.iter().any(|(k, m)| {
-            is_controller(m.path)
-                && st.powered.get(k).copied().unwrap_or(false)
-                && m.container
-                    .borrow()
-                    .node
-                    .network()
-                    .is_some_and(|n| n.ptr_eq(&net))
+        st.powered.iter().any(|(k, on)| {
+            *on && st.machines.get(k).is_some_and(|m| {
+                is_controller(m.path)
+                    && m.container
+                        .borrow()
+                        .node
+                        .network()
+                        .is_some_and(|n| n.ptr_eq(&net))
+            })
         })
     })
 }
@@ -2113,7 +2128,14 @@ fn storage_for(
     }
 }
 
-fn persist_nbt(world: &World, pos: BlockPos, be_type: &str, machine: &Machine) {
+fn persist_json_hash(json: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    json.hash(&mut h);
+    h.finish()
+}
+
+fn machine_persist_json(machine: &Machine) -> String {
     let disks: Vec<serde_json::Value> = machine
         .disks
         .iter()
@@ -2152,7 +2174,7 @@ fn persist_nbt(world: &World, pos: BlockPos, be_type: &str, machine: &Machine) {
             None => serde_json::Value::Null,
         })
         .collect();
-    let json = serde_json::json!({
+    serde_json::json!({
         "kind": machine.path,
         "disks": disks,
         "matrix": matrix,
@@ -2178,10 +2200,28 @@ fn persist_nbt(world: &World, pos: BlockPos, be_type: &str, machine: &Machine) {
                 None => serde_json::Value::Null,
             })
             .collect::<Vec<_>>(),
-    });
-    let bytes = nbt::write_be(be_type, &json.to_string());
-    if let Err(e) = world.set_block_entity_nbt(pos, &bytes) {
-        tracing::warn!(error = %e, kind = machine.path, x = pos.x, y = pos.y, z = pos.z, "jos persist failed");
+    })
+    .to_string()
+}
+
+fn persist_machine(world: &World, pos: BlockPos, machine: &mut Machine) {
+    let json = machine_persist_json(machine);
+    let hash = persist_json_hash(&json);
+    if machine.persist_hash == Some(hash) {
+        return;
+    }
+    let be_type = format!("jos:{}", machine.path);
+    let bytes = nbt::write_be(&be_type, &json);
+    match world.set_block_entity_nbt(pos, &bytes) {
+        Ok(()) => machine.persist_hash = Some(hash),
+        Err(e) => tracing::warn!(
+            error = %e,
+            kind = machine.path,
+            x = pos.x,
+            y = pos.y,
+            z = pos.z,
+            "jos persist failed"
+        ),
     }
 }
 
@@ -2468,9 +2508,9 @@ async fn tick_machine(event: &EventRef<'_, PluginBlockEntityTickEvent>, key: &Po
         return;
     };
     if is_controller(path) {
-        controller_tick(event, key, path == "creative_controller").await;
+        let stored = controller_tick(event, key, path == "creative_controller").await;
         if path == "controller" {
-            update_controller_visual(event, key).await;
+            update_controller_visual(event, key, stored).await;
         }
         return;
     }
@@ -2500,16 +2540,6 @@ async fn tick_machine(event: &EventRef<'_, PluginBlockEntityTickEvent>, key: &Po
     }
 }
 
-fn machine_filters(key: &PosKey) -> Vec<String> {
-    STATE.with(|s| {
-        s.borrow()
-            .machines
-            .get(key)
-            .map(|m| logic::compact_filters(&m.filters))
-            .unwrap_or_default()
-    })
-}
-
 fn machine_allows(key: &PosKey, resource: &str) -> bool {
     STATE.with(|s| {
         s.borrow()
@@ -2522,41 +2552,49 @@ fn machine_allows(key: &PosKey, resource: &str) -> bool {
     })
 }
 
-fn world_neighbors(world: &World, pos: BlockPos) -> Vec<(Face, NeighborState)> {
-    Face::ALL
-        .iter()
-        .map(|face| {
-            let (dx, dy, dz) = face.offset();
-            let np = BlockPos {
-                x: pos.x + dx,
-                y: pos.y + dy,
-                z: pos.z + dz,
-            };
-            let state = world.get_block_state(np);
-            (
-                *face,
-                NeighborState {
-                    name: state.block_name,
-                    properties: state.properties,
-                },
-            )
-        })
-        .collect()
+fn world_is_powered(world: &World, pos: BlockPos) -> bool {
+    let neighbors: [(Face, NeighborState); 6] = Face::ALL.map(|face| {
+        let (dx, dy, dz) = face.offset();
+        let np = BlockPos {
+            x: pos.x + dx,
+            y: pos.y + dy,
+            z: pos.z + dz,
+        };
+        let state = world.get_block_state(np);
+        (
+            face,
+            NeighborState {
+                name: state.block_name,
+                properties: state.properties,
+            },
+        )
+    });
+    redstone::is_powered_from(&neighbors)
 }
 
-fn world_is_powered(world: &World, pos: BlockPos) -> bool {
-    redstone::is_powered_from(&world_neighbors(world, pos))
+/// Ignore never samples. High/Low sample only until a neighbour update caches the bit.
+fn redstone_needs_world_sample(mode: RedstoneMode, cached: Option<bool>) -> bool {
+    mode.needs_power_sample() && cached.is_none()
 }
 
 fn redstone_work_allowed(world: &World, key: &PosKey) -> bool {
-    let mode = STATE.with(|s| {
+    let (mode, cached) = STATE.with(|s| {
         s.borrow()
             .machines
             .get(key)
-            .map(|m| m.redstone)
-            .unwrap_or(RedstoneMode::Ignore)
+            .map(|m| (m.redstone, m.redstone_powered))
+            .unwrap_or((RedstoneMode::Ignore, None))
     });
-    mode.allows(world_is_powered(world, key.pos()))
+    if !redstone_needs_world_sample(mode, cached) {
+        return cached.map(|p| mode.allows(p)).unwrap_or(true);
+    }
+    let powered = world_is_powered(world, key.pos());
+    STATE.with(|s| {
+        if let Some(m) = s.borrow_mut().machines.get_mut(key) {
+            m.redstone_powered = Some(powered);
+        }
+    });
+    mode.allows(powered)
 }
 
 fn facing_neighbor(world: &World, key: &PosKey) -> Option<PosKey> {
@@ -2579,37 +2617,45 @@ fn io_neighbors(world: &World, key: &PosKey) -> Vec<PosKey> {
     }
 }
 
-fn network_count(key: &PosKey, name: &str) -> i64 {
-    network_items(key)
-        .into_iter()
+fn amount_in(items: &[(String, i64)], name: &str) -> i64 {
+    items
+        .iter()
         .find(|(n, _)| n == name)
-        .map(|(_, a)| a)
+        .map(|(_, a)| *a)
         .unwrap_or(0)
+}
+
+fn network_count(key: &PosKey, name: &str) -> i64 {
+    amount_in(&network_items(key), name)
 }
 
 async fn tick_constructor(world: &World, key: &PosKey) {
     let ops = logic::work_ops(&machine_upgrades(key));
+    let mut items = network_items(key);
+    let mut dirty = false;
     for _ in 0..ops {
         let Some(dest) = facing_neighbor(world, key) else {
-            return;
+            break;
         };
         let state = world.get_block_state(dest.pos());
         if !state.is_air {
-            return;
+            break;
         }
-        let Some((name, _)) = network_items(key)
-            .into_iter()
-            .find(|(n, a)| *a > 0 && machine_allows(key, n))
+        let Some(idx) = items
+            .iter()
+            .position(|(n, a)| *a > 0 && machine_allows(key, n))
         else {
-            return;
+            break;
         };
+        let name = items[idx].0.clone();
         let Some(block) = Block::from_name(&name) else {
-            return;
+            break;
         };
         let place = block.get_default_state();
         if extract_from_network(key, &name, 1) != 1 {
-            return;
+            break;
         }
+        items[idx].1 -= 1;
         world
             .set_block_state(
                 dest.pos(),
@@ -2617,30 +2663,34 @@ async fn tick_constructor(world: &World, key: &PosKey) {
                 BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS,
             )
             .await;
+        dirty = true;
+    }
+    if dirty {
         persist_world_disks(world);
     }
 }
 
 async fn tick_destructor(world: &World, key: &PosKey) {
     let ops = logic::work_ops(&machine_upgrades(key));
+    let mut dirty = false;
     for _ in 0..ops {
         let Some(target) = facing_neighbor(world, key) else {
-            return;
+            break;
         };
         let pos = target.pos();
         if def_at(world, pos).is_some() {
-            return;
+            break;
         }
         let state = world.get_block_state(pos);
         if state.is_air || state.is_liquid {
-            return;
+            break;
         }
         let name = namespaced(&state.block_name);
         if !machine_allows(key, &name) {
-            return;
+            break;
         }
         if take_from_network_insert(key, &name, 1) != 1 {
-            return;
+            break;
         }
         let _ = world
             .break_block(
@@ -2651,6 +2701,9 @@ async fn tick_destructor(world: &World, key: &PosKey) {
                     | BlockFlags::SKIP_DROPS,
             )
             .await;
+        dirty = true;
+    }
+    if dirty {
         persist_world_disks(world);
     }
 }
@@ -2663,10 +2716,11 @@ fn tick_detector(key: &PosKey) {
             .map(|m| (logic::compact_filters(&m.filters), m.amount, m.compare))
             .unwrap_or((Vec::new(), 1, CompareMode::GreaterEqual))
     });
+    let items = network_items(key);
     let stored = if filters.is_empty() {
-        network_items(key).into_iter().map(|(_, a)| a).sum()
+        items.iter().map(|(_, a)| a).sum()
     } else {
-        filters.iter().map(|n| network_count(key, n)).sum()
+        filters.iter().map(|n| amount_in(&items, n)).sum()
     };
     let on = compare.matches(stored, amount);
     tracing::debug!(stored, amount, on, "jos detector");
@@ -2847,7 +2901,8 @@ async fn tick_autocrafter(key: &PosKey) {
         if need.is_empty() {
             continue;
         }
-        if need.iter().any(|(n, a)| network_count(key, n) < *a) {
+        let items = network_items(key);
+        if need.iter().any(|(n, a)| amount_in(&items, n) < *a) {
             continue;
         }
         for (n, a) in &need {
@@ -2942,6 +2997,7 @@ async fn io_import(world: &World, key: &PosKey) {
     let ups = machine_upgrades(key);
     let qty = logic::transfer_qty(&ups);
     let ops = logic::work_ops(&ups);
+    let mut dirty = false;
     for _ in 0..ops {
         let mut moved = false;
         for n in io_neighbors(world, key) {
@@ -2972,19 +3028,20 @@ async fn io_import(world: &World, key: &PosKey) {
                 if !machine_allows(key, &name) {
                     continue;
                 }
-                let count = i64::from(item.get_count().await).min(qty);
+                let have = i64::from(item.get_count().await);
+                let count = have.min(qty);
                 let taken = take_from_network_insert(key, &name, count);
                 if taken <= 0 {
                     continue;
                 }
-                let remain = i64::from(item.get_count().await) - taken;
+                let remain = have - taken;
                 if remain <= 0 {
                     inv.set_item(slot, None).await;
                 } else {
                     item.set_count(remain as u8).await;
                     inv.set_item(slot, Some(item)).await;
                 }
-                persist_world_disks(world);
+                dirty = true;
                 moved = true;
                 break;
             }
@@ -2996,21 +3053,28 @@ async fn io_import(world: &World, key: &PosKey) {
             break;
         }
     }
+    if dirty {
+        persist_world_disks(world);
+    }
 }
 
 async fn io_export(world: &World, key: &PosKey) {
     let ups = machine_upgrades(key);
     let qty = logic::transfer_qty(&ups);
     let ops = logic::work_ops(&ups);
+    let mut items = network_items(key);
+    let mut dirty = false;
     for _ in 0..ops {
-        let Some((name, amount)) = network_items(key)
-            .into_iter()
-            .find(|(n, a)| *a > 0 && machine_allows(key, n))
+        let Some(idx) = items
+            .iter()
+            .position(|(n, a)| *a > 0 && machine_allows(key, n))
         else {
-            return;
+            break;
         };
+        let name = items[idx].0.clone();
+        let amount = items[idx].1;
         let Some(want) = transfer_amount(amount.min(qty)) else {
-            return;
+            break;
         };
         let mut moved_any = false;
         for n in io_neighbors(world, key) {
@@ -3044,7 +3108,8 @@ async fn io_export(world: &World, key: &PosKey) {
             let moved = want - left;
             if moved > 0 {
                 extract_from_network(key, &name, moved);
-                persist_world_disks(world);
+                items[idx].1 -= moved;
+                dirty = true;
                 moved_any = true;
                 break;
             }
@@ -3052,6 +3117,9 @@ async fn io_export(world: &World, key: &PosKey) {
         if !moved_any {
             break;
         }
+    }
+    if dirty {
+        persist_world_disks(world);
     }
 }
 
@@ -3142,20 +3210,6 @@ fn extract_from_network(key: &PosKey, name: &str, amount: i64) -> i64 {
             0
         }
     }
-}
-
-fn first_network_item(key: &PosKey) -> Option<(String, i64)> {
-    STATE.with(|s| {
-        let st = s.borrow();
-        let m = st.machines.get(key)?;
-        let net = m.container.borrow().node.network()?;
-        net.with_component(|stor: &StorageNetworkComponentImpl| {
-            stor.get_all()
-                .into_iter()
-                .next()
-                .map(|a| (a.resource, a.amount))
-        })
-    })
 }
 
 fn network_items(key: &PosKey) -> Vec<(String, i64)> {
@@ -3741,6 +3795,7 @@ async fn handle_filter_click(pos: &PosKey, slot: i16, click: ClickType, cursor: 
             if let Some(m) = s.borrow_mut().machines.get_mut(pos) {
                 if logic::has_redstone_control(m.path) {
                     m.redstone = m.redstone.next();
+                    m.redstone_powered = None;
                 }
             }
         });
@@ -4089,28 +4144,26 @@ fn persist_at(player: &Player, pos: &PosKey) {
 
 fn persist_pos(world: &World, pos: &PosKey) {
     STATE.with(|s| {
-        let st = s.borrow();
-        if let Some(m) = st.machines.get(pos) {
-            persist_nbt(world, pos.pos(), &format!("jos:{}", m.path), m);
+        let mut st = s.borrow_mut();
+        if let Some(m) = st.machines.get_mut(pos) {
+            persist_machine(world, pos.pos(), m);
         }
     });
 }
 
 fn persist_world_disks(world: &World) {
     let wid = world.get_id();
-    STATE.with(|s| {
-        let st = s.borrow();
-        for (k, m) in &st.machines {
-            if k.world == wid
-                && (m.disks.iter().any(Option::is_some)
-                    || m.matrix.iter().any(Option::is_some)
-                    || m.filters.iter().any(Option::is_some)
-                    || m.monitor.is_some())
-            {
-                persist_nbt(world, k.pos(), &format!("jos:{}", m.path), m);
-            }
-        }
+    let keys: Vec<PosKey> = STATE.with(|s| {
+        s.borrow()
+            .machines
+            .iter()
+            .filter(|(k, m)| k.world == wid && m.disks.iter().any(Option::is_some))
+            .map(|(k, _)| k.clone())
+            .collect()
     });
+    for k in keys {
+        persist_pos(world, &k);
+    }
 }
 
 #[cfg(target_family = "wasm")]
@@ -4214,6 +4267,35 @@ mod tests {
         assert_eq!(transfer_amount(0), None);
         assert_eq!(transfer_amount(-1), None);
         assert_eq!(transfer_amount(1), Some(1));
+    }
+
+    #[test]
+    fn redstone_ignore_skips_world_sample() {
+        assert!(!redstone_needs_world_sample(RedstoneMode::Ignore, None));
+        assert!(!redstone_needs_world_sample(
+            RedstoneMode::Ignore,
+            Some(true)
+        ));
+        assert!(redstone_needs_world_sample(RedstoneMode::High, None));
+        assert!(!redstone_needs_world_sample(
+            RedstoneMode::High,
+            Some(false)
+        ));
+        assert!(redstone_needs_world_sample(RedstoneMode::Low, None));
+    }
+
+    #[test]
+    fn persist_json_hash_is_stable_and_changes() {
+        assert_eq!(persist_json_hash("abc"), persist_json_hash("abc"));
+        assert_ne!(persist_json_hash("abc"), persist_json_hash("abd"));
+    }
+
+    #[test]
+    fn amount_in_finds_named_count() {
+        let items = vec![("minecraft:dirt".into(), 3), ("minecraft:stone".into(), 0)];
+        assert_eq!(amount_in(&items, "minecraft:dirt"), 3);
+        assert_eq!(amount_in(&items, "minecraft:stone"), 0);
+        assert_eq!(amount_in(&items, "minecraft:oak_log"), 0);
     }
 
     #[test]
