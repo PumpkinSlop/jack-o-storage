@@ -82,6 +82,10 @@ fn owns_state(blocks: &HashMap<String, JosBlock>, def: &BlockDef, state: u16) ->
             && blocks
                 .get(content::DISK_DRIVE_DISKS)
                 .is_some_and(|b| b.contains(state)))
+        || (def.path == "controller"
+            && blocks
+                .get(content::CONTROLLER_LIT)
+                .is_some_and(|b| b.contains(state)))
 }
 
 struct PluginState {
@@ -471,7 +475,13 @@ fn block_definition(b: &BlockDef) -> BlockDefinition {
         drops: BlockDrops::Nothing,
         tags: vec!["minecraft:mineable/pickaxe".into()],
     };
-    if b.is_variant() {
+    if b.name == content::CONTROLLER_LIT {
+        // Powered Controller: energy_type nearly_off (0) / on (1).
+        def.properties = vec![BlockProperty {
+            name: "energy_type".into(),
+            kind: PropertyKind::Enumeration(vec!["nearly_off".into(), "on".into()]),
+        }];
+    } else if b.is_variant() {
         // Occupied Disk Drive: same `facing` as the drive, plus how many disks are inside.
         def.properties = vec![
             BlockProperty {
@@ -1663,6 +1673,83 @@ fn save_controller_energy(
     }
 }
 
+/// State a Controller should show for the look; None when current is not a Controller.
+fn controller_target(
+    off: JosBlock,
+    lit: JosBlock,
+    current: u16,
+    look: content::ControllerLook,
+) -> Option<u16> {
+    if !off.contains(current) && !lit.contains(current) {
+        return None;
+    }
+    Some(match look {
+        content::ControllerLook::Off => off.base,
+        content::ControllerLook::NearlyOff => lit.base,
+        content::ControllerLook::On => lit.base + 1,
+    })
+}
+
+/// Shows the Controller's energy like RS2: off (dark), nearly_off (low, at most 10%) or on.
+/// Only changes the block when the look changed, so there is no per-tick block churn.
+async fn update_controller_visual(event: &EventRef<'_, PluginBlockEntityTickEvent>, key: &PosKey) {
+    let Ok(ev) = event.get() else {
+        return;
+    };
+    let pos = key.pos();
+    let cap = STATE.with(|s| s.borrow().config.controller.capacity.get());
+    let stored = energy::get_storage(ev.target_world, pos).map_or(0, |s| s.stored);
+    let Ok(ev) = event.get() else {
+        return;
+    };
+    let world = ev.target_world;
+    let powered = STATE.with(|s| s.borrow().powered.get(key).copied().unwrap_or(false));
+    let look = content::controller_look(powered, stored, cap);
+    let (off, lit) = STATE.with(|s| {
+        let st = s.borrow();
+        (
+            st.blocks.get("jos:controller").copied(),
+            st.blocks.get(content::CONTROLLER_LIT).copied(),
+        )
+    });
+    let (Some(off), Some(lit)) = (off, lit) else {
+        return;
+    };
+    let current = world.get_block_state_id(pos);
+    let Some(target) = controller_target(off, lit, current, look) else {
+        return;
+    };
+    if target == current {
+        return;
+    }
+    world
+        .set_block_state(
+            pos,
+            target,
+            BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE,
+        )
+        .await;
+    // Switching between the two blocks must keep the block entity and its saved energy.
+    let _ = world.set_plugin_block_entity(pos, "jos:controller");
+    let bytes = nbt::write_be(
+        "jos:controller",
+        &serde_json::json!({ "kind": "controller", "energy": stored }).to_string(),
+    );
+    if let Err(e) = world.set_block_entity_nbt(pos, &bytes) {
+        tracing::warn!(error = %e, "jos controller energy save failed");
+    }
+    tracing::info!(
+        ?look,
+        stored,
+        from = current,
+        to = target,
+        x = pos.x,
+        y = pos.y,
+        z = pos.z,
+        "jos controller state"
+    );
+}
+
 /// True when this block's network has a powered controller.
 fn is_online(key: &PosKey) -> bool {
     STATE.with(|s| {
@@ -2051,6 +2138,9 @@ async fn tick_machine(event: &EventRef<'_, PluginBlockEntityTickEvent>, key: &Po
     };
     if is_controller(path) {
         controller_tick(event, key, path == "creative_controller");
+        if path == "controller" {
+            update_controller_visual(event, key).await;
+        }
         return;
     }
     if !matches!(path, "importer" | "exporter") || !is_online(key) {
@@ -2832,6 +2922,28 @@ pumpkin_plugin_api::register_plugin!(JosPlugin);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controller_states_map_look_to_blocks() {
+        let off = JosBlock {
+            id: 10,
+            base: 10,
+            count: 1,
+        };
+        let lit = JosBlock {
+            id: 900,
+            base: 900,
+            count: 2,
+        };
+        use content::ControllerLook::*;
+        for current in [10, 900, 901] {
+            assert_eq!(controller_target(off, lit, current, Off), Some(10));
+            assert_eq!(controller_target(off, lit, current, NearlyOff), Some(900));
+            assert_eq!(controller_target(off, lit, current, On), Some(901));
+        }
+        assert_eq!(controller_target(off, lit, 11, On), None);
+        assert_eq!(controller_target(off, lit, 902, On), None);
+    }
 
     #[test]
     fn drive_states_keep_facing_and_count_disks() {
