@@ -57,7 +57,7 @@ use crate::protocol::{self, RegistryBlock, RegistryItem, RegistrySync};
 
 const ENERGY_TOML: &str = include_str!("../../../config/energy.toml");
 
-thread_local! {
+crate::global_state! {
     static STATE: RefCell<PluginState> = RefCell::new(PluginState::new());
 }
 
