@@ -74,6 +74,12 @@ impl RedstoneMode {
         }
     }
 
+    /// High/Low need a neighbour power sample. Ignore never does.
+    #[must_use]
+    pub const fn needs_power_sample(self) -> bool {
+        !matches!(self, Self::Ignore)
+    }
+
     /// Whether the machine should run given current received power.
     #[must_use]
     pub const fn allows(self, powered: bool) -> bool {
@@ -433,6 +439,9 @@ mod tests {
         assert_eq!(RedstoneMode::Ignore.next(), RedstoneMode::High);
         assert_eq!(RedstoneMode::High.next(), RedstoneMode::Low);
         assert_eq!(RedstoneMode::Low.next(), RedstoneMode::Ignore);
+        assert!(!RedstoneMode::Ignore.needs_power_sample());
+        assert!(RedstoneMode::High.needs_power_sample());
+        assert!(RedstoneMode::Low.needs_power_sample());
         assert!(RedstoneMode::Ignore.allows(true));
         assert!(RedstoneMode::Ignore.allows(false));
         assert!(RedstoneMode::High.allows(true));

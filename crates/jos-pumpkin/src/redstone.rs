@@ -96,9 +96,9 @@ pub struct NeighborState {
 }
 
 impl NeighborState {
-    /// Convenience constructor.
+    /// Convenience constructor (unit tests).
     #[must_use]
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn new(name: impl Into<String>, properties: Vec<(String, String)>) -> Self {
         Self {
             name: name.into(),
