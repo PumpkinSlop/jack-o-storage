@@ -1,6 +1,6 @@
 {
  "model": {
   "type": "minecraft:model",
-  "model": "jos:block/jos/importer"
+  "model": "jos:item/jos/importer"
  }
 }

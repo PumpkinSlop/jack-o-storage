@@ -27,6 +27,20 @@ pub const STACK_UPGRADE: &str = "jos:stack_upgrade";
 pub const BLANK_UPGRADE: &str = "jos:upgrade";
 /// Encoded pattern item id.
 pub const PATTERN_ITEM: &str = "jos:pattern";
+/// Item model for an encoded crafting pattern (`items/pattern/crafting.json`).
+pub const PATTERN_MODEL_CRAFTING: &str = "jos:pattern/crafting";
+/// Item model for an encoded processing pattern (`items/pattern/processing.json`).
+pub const PATTERN_MODEL_PROCESSING: &str = "jos:pattern/processing";
+
+/// `minecraft:item_model` for an encoded pattern. Blank patterns keep [`PATTERN_ITEM`].
+#[must_use]
+pub const fn encoded_pattern_item_model(processing: bool) -> &'static str {
+    if processing {
+        PATTERN_MODEL_PROCESSING
+    } else {
+        PATTERN_MODEL_CRAFTING
+    }
+}
 
 /// RS2 redstone control (importer / exporter / interface / constructor / destructor).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -452,5 +466,12 @@ mod tests {
         assert!(has_redstone_control("interface"));
         assert!(!has_redstone_control("detector"));
         assert!(!has_redstone_control("external_storage"));
+    }
+
+    #[test]
+    fn encoded_pattern_item_models() {
+        assert_eq!(encoded_pattern_item_model(false), PATTERN_MODEL_CRAFTING);
+        assert_eq!(encoded_pattern_item_model(true), PATTERN_MODEL_PROCESSING);
+        assert_eq!(PATTERN_ITEM, "jos:pattern");
     }
 }

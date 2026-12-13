@@ -115,5 +115,72 @@ mod tests {
         assert!(s.contains("Storage Disk (1k)"), "{s}");
         assert!(s.contains("\"item.jos.controller\": \"Controller\""), "{s}");
         assert!(s.contains("\"gui.jos.disk_drive\": \"Disk Drive\""), "{s}");
+        for machine in [
+            "cable",
+            "importer",
+            "exporter",
+            "constructor",
+            "destructor",
+            "external_storage",
+        ] {
+            let item = a
+                .iter()
+                .find(|x| x.path == format!("assets/jos/items/{machine}.json"))
+                .unwrap();
+            let item = String::from_utf8_lossy(&item.data);
+            assert!(
+                item.contains(&format!("jos:item/jos/{machine}")),
+                "{machine} item: {item}"
+            );
+            let wrapper = a
+                .iter()
+                .find(|x| x.path == format!("assets/jos/models/item/jos/{machine}.json"))
+                .unwrap();
+            let wrapper = String::from_utf8_lossy(&wrapper.data);
+            assert!(
+                wrapper.contains(&format!("jos:item/{machine}/base")),
+                "{machine} wrapper: {wrapper}"
+            );
+            assert!(
+                wrapper.contains("jos:block/cable/light_blue"),
+                "{machine} wrapper: {wrapper}"
+            );
+        }
+        let pattern = a
+            .iter()
+            .find(|x| x.path == "assets/jos/models/item/jos/pattern.json")
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&pattern.data).contains("jos:item/pattern/empty"),
+            "empty pattern texture"
+        );
+        assert!(
+            a.iter()
+                .any(|x| x.path == "assets/jos/items/pattern/crafting.json")
+        );
+        assert!(
+            a.iter()
+                .any(|x| x.path == "assets/jos/items/pattern/processing.json")
+        );
+        let raw = a
+            .iter()
+            .find(|x| x.path == "assets/jos/models/item/jos/raw_silicon.json")
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&raw.data).contains("jos:item/raw_silicon"),
+            "raw silicon uses its own texture"
+        );
+        assert!(
+            a.iter()
+                .any(|x| x.path == "assets/jos/textures/item/raw_silicon.png")
+        );
+        let tab = a
+            .iter()
+            .find(|x| x.path == "assets/jos/pumpkinslop/tab.json")
+            .unwrap();
+        let tab = String::from_utf8_lossy(&tab.data);
+        assert!(tab.contains("Jack O'Storage"), "{tab}");
+        assert!(tab.contains("jos:controller"), "{tab}");
+        assert!(!tab.contains("Refined Storage"), "{tab}");
     }
 }

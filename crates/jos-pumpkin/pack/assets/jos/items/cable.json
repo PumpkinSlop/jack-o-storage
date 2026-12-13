@@ -1,6 +1,6 @@
 {
  "model": {
   "type": "minecraft:model",
-  "model": "jos:block/jos/cable_core"
+  "model": "jos:item/jos/cable"
  }
 }

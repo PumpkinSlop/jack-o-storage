@@ -914,15 +914,19 @@ fn translatable(key: &str, fallback: &str) -> TextComponent {
     TextComponent::from_json(&json).unwrap_or_else(|_| TextComponent::text(fallback))
 }
 
-async fn jos_stack(name: &str, count: u8) -> ItemStack {
-    let count = count.max(1);
-    let stack = ItemStack::new(name, count);
+async fn set_item_model(stack: &ItemStack, model: &str) {
     let _ = stack
         .set_typed_component(
             DataComponent::ItemModel,
-            TypedComponent::StringValue(name.to_string()),
+            TypedComponent::StringValue(model.to_string()),
         )
         .await;
+}
+
+async fn jos_stack(name: &str, count: u8) -> ItemStack {
+    let count = count.max(1);
+    let stack = ItemStack::new(name, count);
+    set_item_model(&stack, name).await;
     // The host encodes item_name as {"translate": value}, so pass the key; the
     // client resolves it from the server pack lang / companion translations.
     let _ = stack
@@ -3428,6 +3432,7 @@ async fn fill_gui(inv: &Inventory, pos: &PosKey, kind: SessionKind) {
                 if let Some(json) = p {
                     let stack = jos_stack(logic::PATTERN_ITEM, 1).await;
                     stack.set_string("jos", "pattern", &json).await;
+                    set_item_model(&stack, logic::encoded_pattern_item_model(false)).await;
                     if let Some((_, out, count)) = parse_pattern(&json) {
                         let _ = stack
                             .set_typed_component(
@@ -4792,6 +4797,7 @@ async fn encode_pattern(player: &Player, pos: &PosKey) {
     .to_string();
     let stack = jos_stack(logic::PATTERN_ITEM, 1).await;
     stack.set_string("jos", "pattern", &json).await;
+    set_item_model(&stack, logic::encoded_pattern_item_model(false)).await;
     let _ = stack
         .set_typed_component(
             DataComponent::CustomName,
