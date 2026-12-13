@@ -491,6 +491,24 @@ fn block_definition(b: &BlockDef) -> BlockDefinition {
             kind: PropertyKind::Enumeration(DIRECTIONS[..4].iter().map(|d| (*d).into()).collect()),
         }];
     }
+    if b.path == "detector" {
+        // The model is a low slab with a pole, not a cube: a full-cube shape that occludes
+        // would make every neighbouring face disappear.
+        def.can_occlude = false;
+        let shape = BlockShape::Boxes(vec![
+            bx([0.0, 0.0, 0.0, 1.0, 5.0 / 16.0, 1.0]),
+            bx([
+                6.0 / 16.0,
+                5.0 / 16.0,
+                6.0 / 16.0,
+                10.0 / 16.0,
+                11.0 / 16.0,
+                10.0 / 16.0,
+            ]),
+        ]);
+        def.collision_shape = shape.clone();
+        def.selection_shape = shape;
+    }
     if ATTACHMENTS.contains(&b.path) {
         let inset = if matches!(b.path, "constructor" | "destructor") {
             2.0
