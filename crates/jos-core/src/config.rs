@@ -1,6 +1,7 @@
 //! Serde config for capacities and per-tick energy costs.
 //!
-//! Defaults match RS2 `DefaultEnergyUsage` and `ItemStorageVariant` 1:1 (FE → PF).
+//! Per-tick usage and disk sizes match RS2 `DefaultEnergyUsage` / `ItemStorageVariant`
+//! (FE → PF). Controller capacity is 32_000 PF (live / glow), not RS2's 1000 FE.
 
 use std::fs;
 use std::path::Path;
@@ -30,7 +31,7 @@ impl EnergyConfig {
         Self::default()
     }
 
-    /// Load from a TOML file. Missing keys fall back to RS2 defaults.
+    /// Load from a TOML file. Missing keys fall back to [`Self::default`].
     pub fn load_from_path(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
         let text = fs::read_to_string(path.as_ref())?;
         Self::from_toml_str(&text)
@@ -63,14 +64,14 @@ impl EnergyConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ControllerConfig {
-    /// Buffer capacity in PF. RS2 default: 1000 FE.
+    /// Buffer capacity in PF (32_000; 10% nearly-off glow is tuned to this).
     pub capacity: PumpkinFlux,
 }
 
 impl Default for ControllerConfig {
     fn default() -> Self {
         Self {
-            capacity: PumpkinFlux(1000),
+            capacity: PumpkinFlux(32_000),
         }
     }
 }
@@ -301,15 +302,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_controller_buffer_is_1000_pf() {
+    fn default_controller_buffer_is_32000_pf() {
         assert_eq!(
             EnergyConfig::default().controller.capacity,
-            PumpkinFlux(1000)
+            PumpkinFlux(32_000)
         );
     }
 
     #[test]
-    fn bundled_toml_matches_rs2_defaults() {
+    fn bundled_toml_matches_defaults() {
         let text = include_str!("../../../config/energy.toml");
         let cfg = EnergyConfig::from_toml_str(text).expect("parse bundled energy.toml");
         let def = EnergyConfig::default();

@@ -7,7 +7,7 @@ Minecraft-independent RS2 logic in `jos-core` / `jos-resource` / `jos-storage` /
 ## Architecture
 
 ```
-config/energy.toml          PF capacities + per-tick costs (RS2 FE 1:1)
+config/energy.toml          PF capacities + per-tick costs (usage FE 1:1; controller 32k)
         │
         ▼
  jos-core        Action, validations, TypeId component map, PumpkinFlux, EnergyConfig
@@ -22,12 +22,12 @@ config/energy.toml          PF capacities + per-tick costs (RS2 FE 1:1)
  jos-network     graph merge/split, energy, controller, disk drive, importer, exporter, grid
  jos-query       grid search lexer + Pratt parser
     jos-pumpkin     PumpkinMC WASM plugin (block/item/BE/pack/config)
-                    PF buffers → modkit-energy.wasm (pumpkin_modkit::energy IPC)
+                    PF buffers → modkit-energy.wasm (upstream IPC, `pf.rs`)
 ```
 
-Energy unit is **Pumpkin Flux (PF)**. RS2 Forge Energy values map 1:1. Controller buffer default is **1000 PF**. Every capacity and per-tick cost loads from `config/energy.toml` (serde); missing keys fall back to RS2 defaults.
+Energy unit is **Pumpkin Flux (PF)**. Per-tick usage maps RS2 Forge Energy 1:1. Controller buffer default is **32,000 PF** (live behaviour; 10% nearly-off glow). Not RS2's 1000 FE. Every capacity and per-tick cost loads from `config/energy.toml` (serde); missing keys fall back to those defaults.
 
-The Controller's buffer lives in the **`modkit-energy`** library plugin (IPC), not the fork `energy.wit` host registry. pumpkin-dynamics (Stirling Dynamo) pushes into the same store. Load `modkit-energy.wasm` next to `jos_pumpkin.wasm` and keep `"modkit-energy"` in plugin dependencies. Call names are `pumpkin_modkit::energy::{create, get, give, take, remove}`. Do not enable pumpkin-modkit's deprecated `energy` Cargo feature (that alias only selects the fork host ABI).
+The Controller's buffer lives in the **`modkit-energy`** library plugin (upstream IPC), not the fork `energy.wit` host registry. pumpkin-dynamics (Stirling Dynamo) pushes into the same store. Load `modkit-energy.wasm` next to `jos_pumpkin.wasm` and keep `"modkit-energy"` in plugin dependencies. Call names in `jos-pumpkin::pf` are `create` / `get` / `give` / `take` / `remove`. jos does not cargo-depend on private PumpkinSlop/modkit.
 
 Resource identity is generic (`Clone + Eq + Hash`) so fluids can land later without changing storage/network APIs. M0 disks are item-only (1k / 4k / 16k / 64k).
 
@@ -75,7 +75,7 @@ Resource identity is generic (`Clone + Eq + Hash`) so fluids can land later with
 - Resource lists, filters, view repository
 - Storage insert/extract, limited disks, composite + priorities, tracked resources, root storage, transfer helper
 - Network graph initialize / merge / split / remove
-- Controller (default 1000 PF buffer), disk drive (8-slot tests), importer, exporter, grid watcher snapshot+delta
+- Controller (default 32,000 PF buffer), disk drive (8-slot tests), importer, exporter, grid watcher snapshot+delta
 - Query lexer, parser, syntax highlighter
 
 **Deferred**

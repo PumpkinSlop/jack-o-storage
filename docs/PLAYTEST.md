@@ -18,7 +18,7 @@ Plugin: `artifacts/jos_pumpkin.wasm` (sha256 in `artifacts/jos_pumpkin.wasm.sha2
 5. Place **grid** adjacent to the cable.
 6. Right-click the disk drive. Put `jos:1k_storage_disk` in a top slot.
 7. Right-click the grid. Insert a stack (dirt). Extract with a click.
-8. `/jos pf` — stored PF, capacity 1000. A pumpkin-dynamics Stirling Dynamo adjacent to the Controller should raise stored PF (same `modkit-energy` map).
+8. `/jos pf` — stored PF, capacity 32000. A pumpkin-dynamics Stirling Dynamo adjacent to the Controller should raise stored PF (same `modkit-energy` map).
 9. Right-click **crafting grid**. Shift-clicking the result slot crafts oak logs from the network into planks when a log is stored.
 
 ## Join (textures)

@@ -1179,7 +1179,7 @@ impl EventHandler<BlockPlaceEvent> for OnPlace {
             return;
         }
         place_machine(&ev.target_world, pos, def).await;
-        prime_energy_from_place(&event, pos, def);
+        prime_energy_from_place(&event, pos, def).await;
         // Bring back any not-yet-restored neighbours (after a restart) so they join.
         restore_around(&ev.target_world, pos).await;
         let pid = ev.player.get_id();
@@ -1303,7 +1303,7 @@ impl EventHandler<BlockBreakEvent> for OnBreak {
                     | BlockFlags::SKIP_DROPS,
             )
             .await;
-        pf::remove(ev.target_world, pos);
+        pf::remove(ev.target_world, pos).await;
         let _ = event.update(|e| e.should_drop = false);
         tracing::info!(
             path = machine.path,
@@ -1474,26 +1474,28 @@ impl CommandHandler for PfCmd {
         let world = player.get_world();
         let world_key = world.get_id();
         let uuid = pf::world_id(&world);
-        let reports: Vec<String> = STATE.with(|s| {
+        let controllers: Vec<(PosKey, &'static str)> = STATE.with(|s| {
             s.borrow()
                 .machines
                 .iter()
                 .filter(|(k, m)| k.world == world_key && is_controller(m.path))
-                .map(|(k, m)| {
-                    let buf = pf::get_at(&uuid, k.pos());
-                    match buf {
-                        Some(b) => format!(
-                            "{} @ {},{},{}: {} / {} PF",
-                            m.path, k.x, k.y, k.z, b.stored, b.capacity
-                        ),
-                        None => format!(
-                            "{} @ {},{},{}: no buffer (is modkit-energy.wasm loaded?)",
-                            m.path, k.x, k.y, k.z
-                        ),
-                    }
-                })
+                .map(|(k, m)| (k.clone(), m.path))
                 .collect()
         });
+        let mut reports = Vec::new();
+        for (k, path) in controllers {
+            let buf = pf::get_at(&uuid, k.pos()).await;
+            reports.push(match buf {
+                Some(b) => format!(
+                    "{} @ {},{},{}: {} / {} PF",
+                    path, k.x, k.y, k.z, b.stored, b.capacity
+                ),
+                None => format!(
+                    "{} @ {},{},{}: no buffer (is modkit-energy.wasm loaded?)",
+                    path, k.x, k.y, k.z
+                ),
+            });
+        }
         if reports.is_empty() {
             sender.send_message(TextComponent::text(
                 "No Controller in this world. Place one, then /jos pf.",
@@ -1586,18 +1588,22 @@ async fn place_machine(world: &World, pos: BlockPos, def: &'static BlockDef) {
     relink(world);
 }
 
-fn prime_energy_from_place(event: &EventRef<'_, BlockPlaceEvent>, pos: BlockPos, def: &BlockDef) {
+async fn prime_energy_from_place(
+    event: &EventRef<'_, BlockPlaceEvent>,
+    pos: BlockPos,
+    def: &BlockDef,
+) {
     // RS2 rules: only the controller holds energy; machines draw from it each tick.
     if !is_controller(def.path) {
         return;
     }
     let cap = STATE.with(|s| content::energy_capacity(def.path, &s.borrow().config));
     if let Ok(ev) = event.get() {
-        let _ = pf::create(ev.target_world, pos, cap.get());
+        let _ = pf::create(ev.target_world, pos, cap.get()).await;
     }
     if def.path == "creative_controller" {
         if let Ok(ev) = event.get() {
-            let _ = pf::give(ev.target_world, pos, cap.get());
+            let _ = pf::give(ev.target_world, pos, cap.get()).await;
         }
     }
 }
@@ -1638,45 +1644,47 @@ fn network_usage(ctrl: &PosKey) -> i64 {
 }
 
 /// Controller tick: pay for the network out of the buffer; empty buffer = offline network.
-fn controller_tick(event: &EventRef<'_, PluginBlockEntityTickEvent>, key: &PosKey, creative: bool) {
+async fn controller_tick(
+    event: &EventRef<'_, PluginBlockEntityTickEvent>,
+    key: &PosKey,
+    creative: bool,
+) {
     let cap = STATE.with(|s| s.borrow().config.controller.capacity.get());
-    let storage = event
-        .get()
-        .ok()
-        .and_then(|ev| pf::get(ev.target_world, key.pos()));
+    let storage = match event.get() {
+        Ok(ev) => pf::get(ev.target_world, key.pos()).await,
+        Err(_) => None,
+    };
     if storage.is_none() {
         // Recreate after a restart if modkit-energy has no row yet (NBT restore fills it).
         if let Ok(ev) = event.get() {
-            let _ = pf::create(ev.target_world, key.pos(), cap);
+            let _ = pf::create(ev.target_world, key.pos(), cap).await;
         }
     }
     let pending = STATE.with(|s| s.borrow_mut().pending_energy.remove(key));
     if let Some(e) = pending {
         if let Ok(ev) = event.get() {
-            let _ = pf::give(ev.target_world, key.pos(), e);
+            let _ = pf::give(ev.target_world, key.pos(), e).await;
         }
     }
-    let storage = event
-        .get()
-        .ok()
-        .and_then(|ev| pf::get(ev.target_world, key.pos()))
-        .or(storage);
+    let storage = match event.get() {
+        Ok(ev) => pf::get(ev.target_world, key.pos()).await.or(storage),
+        Err(_) => storage,
+    };
     save_controller_energy(event, key, storage.map_or(0, |s| s.stored), creative);
     let powered = if creative {
         if let Ok(ev) = event.get() {
-            let _ = pf::give(ev.target_world, key.pos(), cap);
+            let _ = pf::give(ev.target_world, key.pos(), cap).await;
         }
         true
     } else {
         let usage = network_usage(key);
         let stored = storage.map(|s| s.stored).unwrap_or(0);
         if usage > 0 {
-            event
-                .get()
-                .ok()
-                .map(|ev| pf::take(ev.target_world, key.pos(), usage))
-                .unwrap_or(0)
-                >= usage
+            let taken = match event.get() {
+                Ok(ev) => pf::take(ev.target_world, key.pos(), usage).await,
+                Err(_) => 0,
+            };
+            taken >= usage
         } else {
             stored > 0
         }
@@ -1749,7 +1757,7 @@ async fn update_controller_visual(event: &EventRef<'_, PluginBlockEntityTickEven
     };
     let pos = key.pos();
     let cap = STATE.with(|s| s.borrow().config.controller.capacity.get());
-    let stored = pf::get(ev.target_world, pos).map_or(0, |s| s.stored);
+    let stored = pf::get(ev.target_world, pos).await.map_or(0, |s| s.stored);
     let Ok(ev) = event.get() else {
         return;
     };
@@ -2188,7 +2196,7 @@ async fn tick_machine(event: &EventRef<'_, PluginBlockEntityTickEvent>, key: &Po
         return;
     };
     if is_controller(path) {
-        controller_tick(event, key, path == "creative_controller");
+        controller_tick(event, key, path == "creative_controller").await;
         if path == "controller" {
             update_controller_visual(event, key).await;
         }

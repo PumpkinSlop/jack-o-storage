@@ -8,8 +8,6 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
-  # pumpkin-modkit is a private git dep; rustc's libgit2 fetch 404s without CLI creds.
-  CARGO_NET_GIT_FETCH_WITH_CLI: true
 
 jobs:
   test:
