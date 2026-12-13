@@ -402,7 +402,9 @@ impl Plugin for JosPlugin {
             EventPriority::Highest,
             true,
         );
-        context.register_event_handler::<BlockBreakEvent, _>(OnBreak, EventPriority::High, true);
+        // Pumpkin EventPriority: lower Ord runs first (Highest → … → Lowest). Teams claim
+        // protection is High; Lowest is after that so we see `cancelled`.
+        context.register_event_handler::<BlockBreakEvent, _>(OnBreak, ON_BREAK_PRIORITY, true);
         context.register_event_handler::<PluginBlockEntityTickEvent, _>(
             OnTick,
             EventPriority::Normal,
@@ -1302,12 +1304,24 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
     }
 }
 
+/// After teams (High). Highest runs first; Lowest last.
+const ON_BREAK_PRIORITY: EventPriority = EventPriority::Lowest;
+
+/// Host fires the event, then keeps the block if `cancelled`. Teardown would drop
+/// items while NBT reloads them on the next tick (dupes).
+fn break_teardown_allowed(cancelled: bool) -> bool {
+    !cancelled
+}
+
 struct OnBreak;
 impl EventHandler<BlockBreakEvent> for OnBreak {
     async fn handle(&self, _server: Server, event: EventRef<'_, BlockBreakEvent>) {
         let Ok(ev) = event.get() else {
             return;
         };
+        if !break_teardown_allowed(ev.cancelled) {
+            return;
+        }
         let pos = ev.block_pos;
         let drop_items = ev.should_drop;
         let key = PosKey::new(&ev.target_world, pos);
@@ -4046,6 +4060,30 @@ mod tests {
         assert_eq!(meta.name, "jos");
         assert_eq!(meta.dependencies, vec![pf::PLUGIN_ID]);
         assert_eq!(pf::PLUGIN_ID, "modkit-energy");
+    }
+
+    #[test]
+    fn break_skips_teardown_when_cancelled() {
+        assert!(!break_teardown_allowed(true));
+        assert!(break_teardown_allowed(false));
+    }
+
+    #[test]
+    fn on_break_priority_is_after_protection_high() {
+        // pumpkin-core EventPriority: "lower priority values are executed first".
+        // Highest first, Lowest last. Teams protect registers High.
+        fn rank(p: EventPriority) -> u8 {
+            match p {
+                EventPriority::Highest => 0,
+                EventPriority::High => 1,
+                EventPriority::Normal => 2,
+                EventPriority::Low => 3,
+                EventPriority::Lowest => 4,
+            }
+        }
+        assert!(rank(EventPriority::Highest) < rank(EventPriority::High));
+        assert!(rank(EventPriority::High) < rank(ON_BREAK_PRIORITY));
+        assert_eq!(ON_BREAK_PRIORITY, EventPriority::Lowest);
     }
 
     #[test]
